@@ -10,7 +10,7 @@ PyJWT==2.15.1
 alembic==1.20.1
 
 # דרייבר PostgreSQL (לפריסה מול Neon)
-psycopg2-binary
+psycopg[binary]>=3.2.10
 
 # לבדיקות בלבד
 pytest==9.0.3
