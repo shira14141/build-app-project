@@ -180,7 +180,7 @@ def test_home_shows_my_open_tasks(live_api, client, auth, sample_project):
     text = " ".join(m.value for m in at.markdown)
     assert "משימה" in text  # המשימה של הקבלן מהפרויקט לדוגמה
     labels = [m.label for m in at.metric]
-    assert labels == ["המשימות שלי", "דחופות", "חסימות פתוחות", "פגישות היום"]
+    assert labels == ["המשימות שלי", "דחופות", "ממתין לגורם חיצוני", "פגישות היום"]
     assert int(at.metric[0].value) >= 1
 
 
@@ -211,13 +211,13 @@ def test_cache_families():
 # =========================================================
 # חלק 3: סטטוס קבלנים ועריכה בטבלה
 # =========================================================
-def task(tid, title="t", who="דנה", prio=3, status="ממתין", reason=None, since=None):
+def task(tid, title="t", who="דנה", prio=3, status="not_started", reason=None, since=None):
     return {"id": tid, "title": title, "assigned_to": who, "priority": prio, "status": status,
-            "blocked_reason": reason, "blocked_since": since}
+            "status_note": reason, "status_since": since}
 
 
 def test_diff_task_table_sends_only_changes():
-    tasks = [task("1", "א"), task("2", "ב", status="חסום", reason="ישן")]
+    tasks = [task("1", "א"), task("2", "ב", status="waiting_external", reason="ישן")]
     rows = ui.tasks_to_table(tasks).to_dict("records")
     assert ui.diff_task_table(tasks, rows) == ([], [])                     # בלי שינוי - אין מה לשלוח
     rows[0].update({ui.COL_TITLE: " א חדש ", ui.COL_PRIORITY: 5, ui.COL_ASSIGNEE: "אבי"})
@@ -225,27 +225,28 @@ def test_diff_task_table_sends_only_changes():
     updates, errors = ui.diff_task_table(tasks, rows)
     assert errors == []
     assert updates == [{"id": "1", "title": "א חדש", "assigned_to": "אבי", "priority": 5},
-                       {"id": "2", "blocked_reason": "חדש"}]
+                       {"id": "2", "status_note": "חדש"}]
 
 
 def test_diff_task_table_validation():
-    tasks = [task("1", "א"), task("2", "ב"), task("3", "ג")]
+    tasks = [task("1", "א"), dict(task("2", "ב"), is_leaf=False), task("3", "ג")]
     rows = ui.tasks_to_table(tasks).to_dict("records")
+    assert rows[0][ui.COL_STATUS] == "טרם התחיל"           # בטבלה - תוויות בעברית
     rows[0][ui.COL_TITLE] = "  "
-    rows[1][ui.COL_STATUS] = "חסום"            # בלי סיבה
+    rows[1][ui.COL_STATUS] = "הושלם"                       # משימת אב - הסטטוס מחושב
     rows[2][ui.COL_PRIORITY] = float("nan")
     updates, errors = ui.diff_task_table(tasks, rows)
     assert updates == [] and len(errors) == 3
 
 
 def test_contractor_status():
-    tasks = [task("1", who="דנה", status="חסום"), task("2", who="דנה", status="בוצע"),
-             task("3", who="אבי", status="בתהליך"), task("4", who="יוצא", status="ממתין")]
+    tasks = [task("1", who="דנה", status="waiting_external"), task("2", who="דנה", status="done"),
+             task("3", who="אבי", status="in_progress"), task("4", who="יוצא", status="not_started")]
     logs = [{"author": "יוסי", "log_date": "2026-11-01", "crew": [{"name": "דנה", "workers": 2}]},
             {"author": "דנה", "log_date": "2026-11-05", "crew": []}]
     rows = {r["name"]: r for r in ui.contractor_status(["דנה", "אבי", "רוני"], tasks, logs)}
     assert [r["name"] for r in ui.contractor_status(["דנה", "אבי", "רוני"], tasks, logs)][0] == "דנה"  # חסומים קודם
-    assert rows["דנה"]["חסום"] == 1 and rows["דנה"]["done_pct"] == 50 and rows["דנה"]["last_report"] == "2026-11-05"
+    assert rows["דנה"]["waiting_external"] == 1 and rows["דנה"]["done_pct"] == 50 and rows["דנה"]["last_report"] == "2026-11-05"
     assert rows["רוני"]["total"] == 0 and rows["רוני"]["done_pct"] is None and rows["רוני"]["last_report"] is None
     assert "יוצא" in rows  # אחראי שכבר לא שותף עדיין מופיע
 
@@ -253,7 +254,7 @@ def test_contractor_status():
 def test_open_load_and_days_ago():
     import datetime as dt
     today = dt.date.today()
-    open_tasks = [dict(task("1", who="דנה", status="חסום", since=(today - dt.timedelta(days=4)).isoformat()),
+    open_tasks = [dict(task("1", who="דנה", status="waiting_external", since=(today - dt.timedelta(days=4)).isoformat()),
                        project_name="פ1"),
                   dict(task("2", who="דנה"), project_name="פ2"), dict(task("3", who="אבי"), project_name="פ1")]
     rows = ui.open_load_by_assignee(open_tasks)

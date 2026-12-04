@@ -5,8 +5,9 @@ import streamlit as st
 
 import api
 from constants import (MIN_PASSWORD_LENGTH, OVER_BUDGET_WARN_PCT, PERM_MANAGE_TASKS, PERM_UPDATE_OWN_TASKS,
-                       PERSONAL_STATUSES, RISK_DONE_PCT, RISK_SPENT_PCT, STATUSES, STATUS_BLOCKED, STATUS_DONE,
-                       STATUS_IN_PROGRESS, STATUS_PENDING, URGENT_PRIORITY, has_permission)
+                       PERFORMER_EXTERNAL, PERSONAL_STATUSES, RISK_DONE_PCT, RISK_SPENT_PCT, STATUS_DONE,
+                       STATUS_IN_PROGRESS, STATUS_LABELS, STATUS_NOT_STARTED, STATUS_WAITING, STATUSES,
+                       URGENT_PRIORITY, has_permission)
 
 SESSION_KEYS = ("token", "username", "role", "must_change_password")
 
@@ -134,8 +135,9 @@ def contractor_status(members, tasks, logs):
     """סטטוס לכל שותף בפרויקט: משימות לפי סטטוס, התקדמות ומתי דיווח לאחרונה ביומן.
     'דיווח אחרון' = הדיווח האחרון שהוא כתב או שהצוות שלו מופיע בו. ממוין: חסומים קודם."""
     rows = {}
+    tasks = [t for t in tasks if t.get("assigned_to") and t.get("is_leaf", True)]  # רק עלים עם אחראי פנימי
     for name in list(members) + [t["assigned_to"] for t in tasks]:  # גם אחראים שכבר לא שותפים
-        rows.setdefault(name, {"name": name, STATUS_PENDING: 0, STATUS_IN_PROGRESS: 0, STATUS_BLOCKED: 0,
+        rows.setdefault(name, {"name": name, STATUS_NOT_STARTED: 0, STATUS_IN_PROGRESS: 0, STATUS_WAITING: 0,
                                STATUS_DONE: 0, "last_report": None})
     for t in tasks:
         rows[t["assigned_to"]][t["status"]] += 1
@@ -147,19 +149,20 @@ def contractor_status(members, tasks, logs):
         total = sum(row[s] for s in STATUSES)
         row["total"] = total
         row["done_pct"] = row[STATUS_DONE] / total * 100 if total else None
-    return sorted(rows.values(), key=lambda r: (-r[STATUS_BLOCKED], -(r[STATUS_PENDING] + r[STATUS_IN_PROGRESS]),
+    return sorted(rows.values(), key=lambda r: (-r[STATUS_WAITING], -(r[STATUS_NOT_STARTED] + r[STATUS_IN_PROGRESS]),
                                                  r["name"]))
 
 
-COL_TITLE, COL_ASSIGNEE, COL_PRIORITY, COL_STATUS, COL_REASON = "משימה", "אחראי", "דחיפות", "סטטוס", "סיבת חסימה"
+COL_TITLE, COL_ASSIGNEE, COL_PRIORITY, COL_STATUS, COL_REASON = "משימה", "אחראי", "דחיפות", "סטטוס", "הערת סטטוס"
+STATUS_BY_LABEL = {label: code for code, label in STATUS_LABELS.items()}
 TABLE_COLUMNS = [COL_TITLE, COL_ASSIGNEE, COL_PRIORITY, COL_STATUS, COL_REASON]  # עמודת id מוסתרת
 
 
 def tasks_to_table(tasks):
     import pandas as pd
     return pd.DataFrame([{"id": t["id"], COL_TITLE: t["title"], COL_ASSIGNEE: t["assigned_to"],
-                          COL_PRIORITY: t["priority"], COL_STATUS: t["status"],
-                          COL_REASON: t.get("blocked_reason") or ""} for t in tasks],
+                          COL_PRIORITY: t["priority"], COL_STATUS: status_label(t["status"]),
+                          COL_REASON: t.get("status_note") or ""} for t in tasks],
                         columns=["id", *TABLE_COLUMNS])
 
 
@@ -174,13 +177,10 @@ def diff_task_table(tasks, edited_rows):
             continue
         title = str(row.get(COL_TITLE) or "").strip()
         reason = str(row.get(COL_REASON) or "").strip()
-        status = row.get(COL_STATUS)
+        status = STATUS_BY_LABEL.get(row.get(COL_STATUS), row.get(COL_STATUS))
         priority = row.get(COL_PRIORITY)
         if not title:
             errors.append(f"למשימה '{task['title']}' חסרה כותרת.")
-            continue
-        if status == STATUS_BLOCKED and not reason:
-            errors.append(f"המשימה '{title}' מסומנת כחסומה - יש לכתוב סיבת חסימה.")
             continue
         if priority is None or priority != priority or not 1 <= int(priority) <= 5:  # priority != priority -> NaN
             errors.append(f"דחיפות של '{title}' חייבת להיות בין 1 ל-5.")
@@ -193,9 +193,12 @@ def diff_task_table(tasks, edited_rows):
         if int(priority) != task["priority"]:
             change["priority"] = int(priority)
         if status and status != task["status"]:
+            if not task.get("is_leaf", True):
+                errors.append(f"הסטטוס של '{title}' מחושב מתתי-המשימות שלה ואי אפשר לשנות אותו ידנית.")
+                continue
             change["status"] = status
-        if status == STATUS_BLOCKED and reason != (task.get("blocked_reason") or ""):
-            change["blocked_reason"] = reason
+        if reason and reason != (task.get("status_note") or ""):
+            change["status_note"] = reason
         if change:
             updates.append({"id": task["id"], **change})
     return updates, errors
@@ -212,13 +215,15 @@ def open_load_by_assignee(open_tasks):
     """לוח הנהלה: עומס פתוח לכל אחראי בכל הפרויקטים (מתוך המשימות הפתוחות)."""
     rows = {}
     for t in open_tasks:
-        row = rows.setdefault(t["assigned_to"], {"name": t["assigned_to"], STATUS_PENDING: 0, STATUS_IN_PROGRESS: 0,
-                                                 STATUS_BLOCKED: 0, "projects": set(), "max_blocked_days": 0})
+        if not t.get("assigned_to"):
+            continue  # משימה של גורם חיצוני בלי אחראי פנימי
+        row = rows.setdefault(t["assigned_to"], {"name": t["assigned_to"], STATUS_NOT_STARTED: 0, STATUS_IN_PROGRESS: 0,
+                                                 STATUS_WAITING: 0, "projects": set(), "max_blocked_days": 0})
         row[t["status"]] += 1
         row["projects"].add(t["project_name"])
-        if t["status"] == STATUS_BLOCKED:
+        if t["status"] == STATUS_WAITING:
             row["max_blocked_days"] = max(row["max_blocked_days"], blocked_days(t))
-    return sorted(rows.values(), key=lambda r: (-r[STATUS_BLOCKED], -(r[STATUS_PENDING] + r[STATUS_IN_PROGRESS])))
+    return sorted(rows.values(), key=lambda r: (-r[STATUS_WAITING], -(r[STATUS_NOT_STARTED] + r[STATUS_IN_PROGRESS])))
 
 
 # =========================================================
@@ -282,15 +287,28 @@ def inject_css():
     st.markdown(_CSS, unsafe_allow_html=True)
 
 
+def status_label(status):
+    return STATUS_LABELS.get(status, status)
+
+
+def performer_text(task):
+    """מי מבצע: 🏗️ קבלן חיצוני, או 🏠 הצוות הפנימי (עם האחראי, אם יש)."""
+    if task.get("performer_type") == PERFORMER_EXTERNAL:
+        return f"🏗️ {task.get('contractor_name') or 'גורם חיצוני'}"
+    return f"🏠 {task['assigned_to']}" if task.get("assigned_to") else "🏠 צוות פנימי"
+
+
 def task_label(task, show_assignee=False):
-    status_icon = {STATUS_DONE: "✅ ", STATUS_BLOCKED: "🚧 "}.get(task["status"], "")
+    status_icon = {STATUS_DONE: "✅ ", STATUS_WAITING: "⏳ "}.get(task["status"], "")
+    lock = "🔒 " if task.get("locked") and task["status"] == STATUS_NOT_STARTED else ""
     urgency = "🔥" if task["priority"] >= URGENT_PRIORITY else "📌"
-    assignee = f" (אחראי: {task['assigned_to']})" if show_assignee else ""
-    return f"{status_icon}{urgency} **{task['title']}**{assignee}"
+    assignee = f" ({performer_text(task)})" if show_assignee else ""
+    return f"{lock}{status_icon}{urgency} **{task['title']}**{assignee}"
 
 
 def blocked_days(task):
-    since = task.get("blocked_since")
+    """כמה ימים המשימה בסטטוס הנוכחי (למשל - כמה זמן ממתינים לגורם החיצוני)."""
+    since = task.get("status_since")
     if not since:
         return 0
     return (date.today() - date.fromisoformat(str(since))).days
@@ -299,10 +317,11 @@ def blocked_days(task):
 def blocked_text(task):
     days = blocked_days(task)
     when = "מהיום" if days == 0 else ("מאתמול" if days == 1 else f"כבר {days} ימים")
-    return f"🚧 **חסום {when}:** {task.get('blocked_reason') or ''}"
+    note = f": {task['status_note']}" if task.get("status_note") else ""
+    return f"⏳ **ממתין לגורם חיצוני {when}**{note}"
 
 
-BLOCKING_KEY = "blocking_task"  # המשימה שהמשתמש לחץ עליה "חסום" ועכשיו צריך לכתוב למה
+BLOCKING_KEY = "blocking_task"  # המשימה שהמשתמש לחץ עליה "ממתין לגורם חיצוני" - פותחים שדה הערה
 
 
 def _on_status_change(setter, key, current_status, ids, blocking_id):
@@ -315,8 +334,8 @@ def _on_status_change(setter, key, current_status, ids, blocking_id):
     st.session_state["_status_gen"] = st.session_state.get("_status_gen", 0) + 1
     if new_status is None or new_status == current_status:
         return  # לחיצה על הכפתור שכבר מסומן מבטלת את הבחירה - לא עושים כלום
-    if new_status == STATUS_BLOCKED and blocking_id:
-        st.session_state[BLOCKING_KEY] = blocking_id  # "חסום" דורש סיבה - פותחים טופס קצר בכרטיס
+    if new_status == STATUS_WAITING and blocking_id:
+        st.session_state[BLOCKING_KEY] = blocking_id  # פותחים טופס קצר בכרטיס: למה / מול מי ממתינים
         return
     st.session_state.pop(BLOCKING_KEY, None)
     action(setter, *ids, new_status)
@@ -329,9 +348,11 @@ def status_buttons(current_status, key, setter, *ids, disabled=False, options=ST
     key = (f"{key}_{options.index(current_status) if current_status in options else 'x'}"
            f"_{st.session_state.get('_status_gen', 0)}")
     st.segmented_control("סטטוס", options, default=current_status if current_status in options else None,
-                         key=key, disabled=disabled, label_visibility="collapsed", width="stretch",
+                         key=key, disabled=bool(disabled), label_visibility="collapsed", width="stretch",
+                         format_func=status_label,
                          on_change=_on_status_change, args=(setter, key, current_status, ids, blocking_id),
-                         help="רק מנהל או האחראי על המשימה יכולים לשנות סטטוס" if disabled else None)
+                         help=disabled if isinstance(disabled, str) else (
+                             "רק מנהל או האחראי על המשימה יכולים לשנות סטטוס" if disabled else None))
 
 
 def delete_button(container, key, fn, *args, success):
@@ -344,33 +365,48 @@ def _cancel_blocking():
 
 
 def _blocking_form(task, project_id, key_prefix):
-    """טופס קצר שנפתח בתוך הכרטיס אחרי לחיצה על 'חסום': מה עוצר את העבודה?"""
+    """טופס קצר שנפתח בתוך הכרטיס אחרי לחיצה על 'ממתין לגורם חיצוני': למה ומול מי."""
     with st.form(f"{key_prefix}_block_{task['id']}"):
-        reason = st.text_input("מה חוסם את המשימה?", max_chars=500,
-                               placeholder="למשל: ממתינים לאישור חשמל מהמפקח")
+        reason = st.text_input("הערת סטטוס (מומלץ)", max_chars=500,
+                               placeholder="למשל: ממתינים למודד, תואם ליום ראשון")
         with st.container(horizontal=True):
-            submitted = st.form_submit_button("🚧 סמן כחסום", type="primary")
+            submitted = st.form_submit_button("⏳ ממתין לגורם חיצוני", type="primary")
             st.form_submit_button("ביטול", on_click=_cancel_blocking)
     if submitted:
-        if not reason.strip():
-            st.warning("יש לכתוב מה חוסם - כך מי שצריך לטפל יודע מה לעשות.")
-            return
         _cancel_blocking()
-        submit_action(api.set_task_status, project_id, task["id"], STATUS_BLOCKED, reason.strip(),
-                      success="המשימה סומנה כחסומה.")
+        submit_action(api.set_task_status, project_id, task["id"], STATUS_WAITING, reason.strip() or None,
+                      success="הסטטוס עודכן.")
+
+
+def _status_disabled_reason(task):
+    """None = אפשר לשנות; אחרת - ההסבר למה הכפתורים נעולים."""
+    if not task.get("is_leaf", True):
+        return "הסטטוס של משימה עם תתי-משימות מחושב מתתי-המשימות"
+    if task.get("locked") and task["status"] == STATUS_NOT_STARTED:
+        return "🔒 ממתין ל: " + ", ".join(task.get("waiting_for", []))
+    if not can_update_task(task):
+        return "רק מנהל או האחראי על המשימה יכולים לשנות סטטוס"
+    return None
 
 
 def task_card(task, project_id, key_prefix, project_name=None, allow_delete=False):
-    """כרטיס משימה: כותרת, אחראי, קישור לפרויקט (אם צריך), סיבת חסימה, כפתורי סטטוס ומחיקה."""
+    """כרטיס משימה: כותרת, מבצע, קישור לפרויקט (אם צריך), הערת סטטוס, כפתורי סטטוס ומחיקה."""
     with st.container(border=True):
         st.markdown(task_label(task, show_assignee=True))
+        if task.get("path"):
+            st.caption(" › ".join(task["path"]))
         if project_name:
             st.page_link("views/projects.py", label=project_name, icon="🏗️", query_params={"id": str(project_id)})
-        if task["status"] == STATUS_BLOCKED:
+        if task["status"] == STATUS_WAITING:
             st.warning(blocked_text(task))
+        elif task.get("status_note"):
+            st.caption(f"📝 {task['status_note']}")
+        disabled_reason = _status_disabled_reason(task)
+        if disabled_reason and disabled_reason.startswith("🔒"):
+            st.caption(disabled_reason)
         with st.container(horizontal=True, vertical_alignment="center"):
             status_buttons(task["status"], f"{key_prefix}_t_{task['id']}", api.set_task_status, project_id,
-                           task["id"], disabled=not can_update_task(task), blocking_id=task["id"])
+                           task["id"], disabled=disabled_reason or False, blocking_id=task["id"])
             if allow_delete:
                 delete_button(st, f"{key_prefix}_del_{task['id']}", api.delete_task, project_id, task["id"],
                               success="המשימה נמחקה.")

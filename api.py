@@ -49,6 +49,12 @@ DETAIL_MESSAGES = {
     "Only the uploader or a manager can delete this file": "רק מי שהעלה את הקובץ או מנהל יכולים למחוק אותו.",
     "Password change required": "יש להחליף סיסמה לפני שממשיכים.",
     "Task not found": "אחת המשימות לא נמצאה - ייתכן שנמחקה בינתיים. רענן את הדף.",
+    "Status of a task with subtasks is computed from its subtasks":
+        "הסטטוס של משימה עם תתי-משימות מחושב אוטומטית מתתי-המשימות שלה.",
+    "External performer requires a contractor": "למבצע חיצוני צריך לבחור גורם מהרשימה.",
+    "Unknown or inactive contractor": "הגורם החיצוני לא קיים או הושבת.",
+    "This dependency would create a cycle": "התלות הזו יוצרת מעגל - משימות שמחכות זו לזו.",
+    "Contractor name already exists": "כבר קיים גורם חיצוני בשם הזה.",
     "Work log not found": "הדיווח לא נמצא - ייתכן שנמחק.",
     "Only the author or a manager can delete this work log": "רק מי שכתב את הדיווח או מנהל יכולים למחוק אותו.",
     "Only the author can attach photos to a work log": "רק מי שכתב את הדיווח יכול לצרף אליו תמונות.",
@@ -79,8 +85,10 @@ def _message(res):
     if isinstance(detail, str):
         if detail in DETAIL_MESSAGES:
             return DETAIL_MESSAGES[detail], detail
-        if detail.startswith("Blocked reason is required:"):
-            return "חסרה סיבת חסימה למשימה:" + detail.split(":", 1)[1], detail
+        if detail.startswith("Task is locked until prerequisites are done:"):
+            return "🔒 המשימה נעולה עד שיושלמו:" + detail.split(":", 1)[1], detail
+        if detail.startswith("Checklist depth is limited to"):
+            return "אפשר עד שלוש רמות: שלב ← משימה ← תת-משימה.", detail
         if detail.startswith("Unknown or inactive users:"):
             return "משתמשים לא מוכרים או מושבתים:" + detail.split(":", 1)[1], detail
         if res.status_code == 413:
@@ -245,9 +253,9 @@ def delete_task(project_id, task_id):
     _mutate("DELETE", f"/projects/{project_id}/tasks/{task_id}", invalidates=_project_change(project_id))
 
 
-def set_task_status(project_id, task_id, status, blocked_reason=None):
+def set_task_status(project_id, task_id, status, status_note=None):
     _mutate("PATCH", f"/projects/{project_id}/tasks/{task_id}", invalidates=_project_change(project_id),
-            json={"status": status, "blocked_reason": blocked_reason})
+            json={"status": status, "status_note": status_note})
 
 
 def bulk_update_tasks(project_id, updates):

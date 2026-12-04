@@ -1,10 +1,43 @@
 """קבועים משותפים לשרת ולממשק - מקור אמת אחד במקום עותקים בכל קובץ."""
 
-STATUS_PENDING, STATUS_IN_PROGRESS, STATUS_BLOCKED, STATUS_DONE = "ממתין", "בתהליך", "חסום", "בוצע"
-STATUSES = [STATUS_PENDING, STATUS_IN_PROGRESS, STATUS_BLOCKED, STATUS_DONE]
-# ביומן האישי אין "חסום" - זה סטטוס של עבודה באתר
-PERSONAL_STATUSES = [STATUS_PENDING, STATUS_IN_PROGRESS, STATUS_DONE]
-BLOCKED_ALERT_DAYS = 3       # חסימה פתוחה יותר מזה מופיעה בתובנות ההנהלה
+# =========================================================
+# סטטוסים: במסד וב-API נשמרים קודים באנגלית; התוויות בעברית מוגדרות רק כאן,
+# כך ששינוי ניסוח לא ידרוש המרה של המסד.
+# =========================================================
+STATUS_NOT_STARTED, STATUS_IN_PROGRESS, STATUS_WAITING, STATUS_DONE = (
+    "not_started", "in_progress", "waiting_external", "done")
+STATUSES = [STATUS_NOT_STARTED, STATUS_IN_PROGRESS, STATUS_WAITING, STATUS_DONE]
+STATUS_LABELS = {
+    STATUS_NOT_STARTED: "טרם התחיל",
+    STATUS_IN_PROGRESS: "בביצוע",
+    STATUS_WAITING: "ממתין לגורם חיצוני",
+    STATUS_DONE: "הושלם",
+}
+# ביומן האישי אין "ממתין לגורם חיצוני" - זה סטטוס של עבודה באתר
+PERSONAL_STATUSES = [STATUS_NOT_STARTED, STATUS_IN_PROGRESS, STATUS_DONE]
+WAITING_ALERT_DAYS = 3       # המתנה לגורם חיצוני מעל זה מופיעה בתובנות ההנהלה
+
+# =========================================================
+# צ'קליסט היררכי
+# =========================================================
+MAX_TASK_DEPTH = 3           # שלב ← משימה ← תת-משימה
+PERFORMER_INTERNAL, PERFORMER_EXTERNAL = "internal", "external"
+PERFORMER_TYPES = [PERFORMER_INTERNAL, PERFORMER_EXTERNAL]
+PERFORMER_LABELS = {PERFORMER_INTERNAL: "צוות פנימי", PERFORMER_EXTERNAL: "גורם חיצוני"}
+
+# תבניות צ'קליסט: רשימת שלבים לפי סדר; כל שלב תלוי בקודם (sequential).
+# כל פריט: (כותרת, [תתי-משימות]) - תת-משימה יכולה להיות מחרוזת או (כותרת, [תתי-תתי-משימות])
+CHECKLIST_TEMPLATES = {
+    "road": {
+        "label": "כביש סטנדרטי",
+        "sequential": True,
+        "stages": [
+            ("שלב 1 – תשתיות", ["חשמל", "תאורה", "תקשורת", "מים", "ביוב", "ניקוז"]),
+            ("שלב 2 – As-Made", ["מדידת As-Made", "אישור תיעוד"]),
+            ("שלב 3 – עבודות המשך", ["עבודות עפר", "אבני שפה ואבני גן", "ריצוף / אספלט"]),
+        ],
+    },
+}
 
 # יומן עבודה
 WEATHER_OPTIONS = ["☀️ בהיר", "⛅ מעונן", "🌧️ גשם", "🔥 חום קיצוני", "💨 רוח חזקה"]
@@ -49,15 +82,18 @@ PERM_SEE_ALL_PROJECTS = "see_all_projects"  # בלי זה - רואים רק פר
 PERM_VIEW_DASHBOARD = "view_dashboard"      # לוח בקרה הנהלה (גרפים ותובנות)
 PERM_WRITE_WORK_LOG = "write_work_log"      # דיווח יומן עבודה בפרויקטים שאני שותף בהם
 PERM_MANAGE_WORK_LOGS = "manage_work_logs"  # מחיקת דיווחים של אחרים (את שלי - תמיד מותר)
+PERM_MANAGE_COSTS = "manage_costs"          # צפייה ועדכון של עלות בפועל למשימות
+PERM_MANAGE_CONTRACTORS = "manage_contractors"  # ספר הגורמים החיצוניים
+PERM_OVERRIDE_DEPENDENCIES = "override_dependencies"  # להתחיל משימה לפני שהשלב הקודם הסתיים (עם סיבה)
+
+_MANAGER_PERMISSIONS = {PERM_CREATE_PROJECT, PERM_EDIT_PROJECT, PERM_DELETE_PROJECT, PERM_MANAGE_TASKS,
+                        PERM_UPDATE_OWN_TASKS, PERM_MANAGE_BUDGET, PERM_UPLOAD_FILES, PERM_DELETE_ANY_FILE,
+                        PERM_VIEW_DASHBOARD, PERM_WRITE_WORK_LOG, PERM_MANAGE_WORK_LOGS, PERM_MANAGE_COSTS,
+                        PERM_MANAGE_CONTRACTORS, PERM_OVERRIDE_DEPENDENCIES}
 
 ROLE_PERMISSIONS = {
-    ROLE_ADMIN: {PERM_CREATE_PROJECT, PERM_EDIT_PROJECT, PERM_DELETE_PROJECT, PERM_MANAGE_TASKS,
-                 PERM_UPDATE_OWN_TASKS, PERM_MANAGE_BUDGET, PERM_UPLOAD_FILES, PERM_DELETE_ANY_FILE,
-                 PERM_MANAGE_USERS, PERM_SEE_ALL_PROJECTS, PERM_VIEW_DASHBOARD, PERM_WRITE_WORK_LOG,
-                 PERM_MANAGE_WORK_LOGS},
-    ROLE_MANAGER: {PERM_CREATE_PROJECT, PERM_EDIT_PROJECT, PERM_DELETE_PROJECT, PERM_MANAGE_TASKS,
-                   PERM_UPDATE_OWN_TASKS, PERM_MANAGE_BUDGET, PERM_UPLOAD_FILES, PERM_DELETE_ANY_FILE,
-                   PERM_VIEW_DASHBOARD, PERM_WRITE_WORK_LOG, PERM_MANAGE_WORK_LOGS},
+    ROLE_ADMIN: _MANAGER_PERMISSIONS | {PERM_MANAGE_USERS, PERM_SEE_ALL_PROJECTS},
+    ROLE_MANAGER: set(_MANAGER_PERMISSIONS),
     ROLE_CONTRACTOR: {PERM_UPDATE_OWN_TASKS, PERM_UPLOAD_FILES, PERM_WRITE_WORK_LOG},
     ROLE_VIEWER: set(),
 }

@@ -11,12 +11,12 @@ import api
 import ui
 import worklog_ui
 from constants import (PERM_WRITE_WORK_LOG, DEKEL_CATALOG, PERM_CREATE_PROJECT, PERM_DELETE_ANY_FILE, PERM_DELETE_PROJECT,
-                       PERM_EDIT_PROJECT, PERM_MANAGE_BUDGET, PERM_MANAGE_TASKS, PERM_UPLOAD_FILES, STATUS_BLOCKED, STATUS_DONE,
-                       STATUS_IN_PROGRESS, STATUS_PENDING, STATUSES)
+                       PERM_EDIT_PROJECT, PERM_MANAGE_BUDGET, PERM_MANAGE_TASKS, PERM_UPLOAD_FILES, STATUS_WAITING, STATUS_DONE,
+                       STATUS_IN_PROGRESS, STATUS_LABELS, STATUS_NOT_STARTED, STATUSES)
 
 SECTION_TASKS, SECTION_TEAM, SECTION_LOG, SECTION_BUDGET, SECTION_FILES, SECTION_SETTINGS = (
     "📋 משימות", "👷 צוות", "📝 יומן", "💰 תקציב", "📂 קבצים", "⚙️ הגדרות")
-FILTER_ALL, FILTER_RISK, FILTER_BLOCKED, FILTER_OPEN = "הכל", "בסיכון", "עם חסימות", "עם משימות פתוחות"
+FILTER_ALL, FILTER_RISK, FILTER_BLOCKED, FILTER_OPEN = "הכל", "בסיכון", "ממתין לגורם חיצוני", "עם משימות פתוחות"
 
 
 def open_project(project_id):
@@ -84,12 +84,12 @@ def render_list():
             continue
         if status_filter == FILTER_OPEN and not p["open"]:
             continue
-        if status_filter == FILTER_BLOCKED and not p["blocked"]:
+        if status_filter == FILTER_BLOCKED and not p["waiting"]:
             continue
         # העמודות החשובות ראשונות - כך הן נראות גם בטלפון בלי גלילה הצידה
         rows.append({
             "מצב": {"high": "🚨", "warn": "⚠️"}[risk[0]] if risk else "✅", "שם": p["name"],
-            "ניצול": p["spent_pct"], "משימות פתוחות": p["open"], "חסומות": p["blocked"],
+            "ניצול": p["spent_pct"], "משימות פתוחות": p["open"], "ממתינות": p["waiting"],
             "התקדמות": p["done_pct"],
             "תקציב": p["initial_budget"], "הוצאות": p["spent"], "שותפים": ", ".join(p["members"]),
             "קבצים": p["files"], "id": p["id"],
@@ -106,7 +106,7 @@ def render_list():
             "id": st.column_config.NumberColumn("מזהה", width="small"),
             "מצב": st.column_config.TextColumn(width="small"),
             "משימות פתוחות": st.column_config.NumberColumn("פתוחות", width="small"),
-            "חסומות": st.column_config.NumberColumn("🚧", width="small", help="משימות חסומות"),
+            "ממתינות": st.column_config.NumberColumn("⏳", width="small", help="משימות שממתינות לגורם חיצוני"),
             "תקציב": st.column_config.NumberColumn("תקציב (₪)", format="localized"),
             "הוצאות": st.column_config.NumberColumn("הוצאות (₪)", format="localized"),
             "ניצול": st.column_config.ProgressColumn("ניצול תקציב", format="%.0f%%", min_value=0, max_value=100),
@@ -128,7 +128,7 @@ def render_tasks(proj):
     manage = ui.can(PERM_MANAGE_TASKS)
     # חסומות קודם (דורשות טיפול), אחר כך לפי דחיפות; שהושלמו - בסוף, מקופלות
     tasks = sorted(proj["task_list"],
-                   key=lambda x: (x["status"] == STATUS_DONE, x["status"] != STATUS_BLOCKED, -x["priority"]))
+                   key=lambda x: (x["status"] == STATUS_DONE, x["status"] != STATUS_WAITING, -x["priority"]))
     open_tasks = [t for t in tasks if t["status"] != STATUS_DONE]
     done_tasks = [t for t in tasks if t["status"] == STATUS_DONE]
     if manage and tasks and st.toggle("✏️ עריכה בטבלה", key=f"table_mode_{proj['id']}",
@@ -173,7 +173,8 @@ def render_tasks_table(proj, tasks):
                 ui.COL_ASSIGNEE: st.column_config.SelectboxColumn(options=proj["members"], required=True),
                 ui.COL_PRIORITY: st.column_config.NumberColumn(min_value=1, max_value=5, step=1, format="%d",
                                                                width="small", required=True),
-                ui.COL_STATUS: st.column_config.SelectboxColumn(options=STATUSES, required=True),
+                ui.COL_STATUS: st.column_config.SelectboxColumn(options=[STATUS_LABELS[s] for s in STATUSES],
+                                                                required=True),
                 ui.COL_REASON: st.column_config.TextColumn(max_chars=500, help="חובה כשהסטטוס 'חסום'"),
             })
         submitted = st.form_submit_button("💾 שמירת השינויים", type="primary")
@@ -205,16 +206,16 @@ def render_team(proj):
     if not rows:
         st.info("אין שותפים בפרויקט. אפשר לצרף אותם באזור ההגדרות.")
         return
-    blocked_people = [r["name"] for r in rows if r[STATUS_BLOCKED]]
+    blocked_people = [r["name"] for r in rows if r[STATUS_WAITING]]
     if blocked_people:
-        st.warning(f"🚧 יש חסימות פתוחות אצל: {', '.join(blocked_people)}")
+        st.warning(f"⏳ יש משימות שממתינות לגורם חיצוני אצל: {', '.join(blocked_people)}")
     st.dataframe(pd.DataFrame([{
         "שם": r["name"],
-        "🚧 חסומות": r[STATUS_BLOCKED],
-        "⏳ פתוחות": r[STATUS_PENDING] + r[STATUS_IN_PROGRESS],
+        "⏳ ממתינות": r[STATUS_WAITING],
+        "📋 פתוחות": r[STATUS_NOT_STARTED] + r[STATUS_IN_PROGRESS],
         "דיווח אחרון": ui.days_ago(r["last_report"]),
         "התקדמות": r["done_pct"],
-        "🔨 בתהליך": r[STATUS_IN_PROGRESS],
+        "🔨 בביצוע": r[STATUS_IN_PROGRESS],
         "✅ הושלמו": r[STATUS_DONE],
     } for r in rows]), hide_index=True, use_container_width=True, column_config={
         "התקדמות": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=100),

@@ -5,11 +5,12 @@ from typing import List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from constants import (DEKEL_CATALOG, MAX_CREW_ROWS, MAX_WORKERS_PER_ROW, MIN_PASSWORD_LENGTH, ROLE_ADMIN,
-                       ROLE_CONTRACTOR, ROLE_MANAGER, ROLE_VIEWER, STATUS_BLOCKED, STATUS_DONE, STATUS_IN_PROGRESS,
-                       STATUS_PENDING, WEATHER_OPTIONS)
+                       PERFORMER_EXTERNAL, PERFORMER_INTERNAL, ROLE_CONTRACTOR, ROLE_MANAGER, ROLE_VIEWER,
+                       STATUS_DONE, STATUS_IN_PROGRESS, STATUS_NOT_STARTED, STATUS_WAITING, WEATHER_OPTIONS)
 
-Status = Literal[STATUS_PENDING, STATUS_IN_PROGRESS, STATUS_BLOCKED, STATUS_DONE]
-PersonalStatus = Literal[STATUS_PENDING, STATUS_IN_PROGRESS, STATUS_DONE]
+Status = Literal[STATUS_NOT_STARTED, STATUS_IN_PROGRESS, STATUS_WAITING, STATUS_DONE]
+PersonalStatus = Literal[STATUS_NOT_STARTED, STATUS_IN_PROGRESS, STATUS_DONE]
+Performer = Literal[PERFORMER_INTERNAL, PERFORMER_EXTERNAL]
 Role = Literal[ROLE_ADMIN, ROLE_MANAGER, ROLE_CONTRACTOR, ROLE_VIEWER]
 NonEmpty = Field(min_length=1, max_length=200)
 Password = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
@@ -63,9 +64,11 @@ class UserUpdate(BaseModel):
 # ---------------- פרויקטים ----------------
 
 class ProjectCreate(BaseModel):
+    """אזור עבודה חדש - מספיק שם. תקציב ושותפים אפשר להוסיף אחר כך."""
     name: str = NonEmpty
-    initial_budget: float = Field(ge=0)
+    initial_budget: float = Field(default=0, ge=0)
     members: List[str] = []
+    template: Optional[str] = None   # למשל "road" - יוצר את שלבי הצ'קליסט מתבנית
     _clean = field_validator("name")(_strip)
 
 
@@ -75,24 +78,50 @@ class ProjectUpdate(BaseModel):
     members: Optional[List[str]] = None
 
 
+Money = Field(default=None, ge=0, le=10_000_000_000)
+
+
 class TaskCreate(BaseModel):
     title: str = NonEmpty
-    assigned_to: str
-    priority: int = Field(ge=1, le=5)
+    parent_id: Optional[str] = None             # ריק = שלב ראשי
+    assigned_to: Optional[str] = None           # אחראי פנימי (משתמש שותף)
+    performer_type: Performer = PERFORMER_INTERNAL
+    contractor_id: Optional[int] = None         # חובה כשהמבצע חיצוני
+    priority: int = Field(default=3, ge=1, le=5)
+    depends_on: List[str] = Field(default=[], max_length=50)
     _clean = field_validator("title")(_strip)
 
 
-class StatusUpdate(BaseModel):
-    status: Status
-    blocked_reason: Optional[str] = Field(default=None, max_length=500)
+class TaskPatch(BaseModel):
+    """עדכון משימה - משתנים רק השדות שנשלחו (שדה שנשלח כ-null מתאפס, למשל אחראי)."""
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    assigned_to: Optional[str] = None
+    performer_type: Optional[Performer] = None
+    contractor_id: Optional[int] = None
+    priority: Optional[int] = Field(default=None, ge=1, le=5)
+    status: Optional[Status] = None
+    status_note: Optional[str] = Field(default=None, max_length=2000)
+    actual_cost: Optional[float] = Money
+    # התחלה לפני שהתלויות הושלמו - רק מנהל, ורק עם סיבה שנרשמת בהיסטוריה
+    override_reason: Optional[str] = Field(default=None, max_length=500)
 
-    @model_validator(mode="after")
-    def _reason_required_when_blocked(self):
-        if self.status == STATUS_BLOCKED:
-            if not (self.blocked_reason or "").strip():
-                raise ValueError("blocked_reason is required when status is blocked")
-            self.blocked_reason = self.blocked_reason.strip()
-        return self
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, value):
+        return None if value is None else _strip(value)
+
+
+class TaskMove(BaseModel):
+    parent_id: Optional[str] = None
+    position: int = Field(ge=0)
+
+
+class DependencyCreate(BaseModel):
+    depends_on_id: str
+
+
+class TemplateApply(BaseModel):
+    template: str
 
 
 class TaskBulkItem(BaseModel):
@@ -102,7 +131,7 @@ class TaskBulkItem(BaseModel):
     assigned_to: Optional[str] = None
     priority: Optional[int] = Field(default=None, ge=1, le=5)
     status: Optional[Status] = None
-    blocked_reason: Optional[str] = Field(default=None, max_length=500)
+    status_note: Optional[str] = Field(default=None, max_length=2000)
 
     @field_validator("title")
     @classmethod
@@ -130,14 +159,82 @@ class ExpenseCreate(BaseModel):
         return value
 
 
+# ---------------- גורמים חיצוניים ----------------
+
+class ContractorCreate(BaseModel):
+    name: str = NonEmpty
+    trade: Optional[str] = Field(default=None, max_length=100)
+    phone: Optional[str] = Field(default=None, max_length=50)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+    _clean = field_validator("name")(_strip)
+
+
+class ContractorUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    trade: Optional[str] = Field(default=None, max_length=100)
+    phone: Optional[str] = Field(default=None, max_length=50)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+    is_active: Optional[bool] = None
+
+
+class ContractorOut(BaseModel):
+    id: int
+    name: str
+    trade: Optional[str]
+    phone: Optional[str]
+    notes: Optional[str]
+    is_active: bool
+
+
+# ---------------- משימות (תשובות) ----------------
+
 class TaskOut(BaseModel):
     id: str
     title: str
-    assigned_to: str
+    parent_id: Optional[str] = None
+    position: int = 0
+    assigned_to: Optional[str] = None
+    performer_type: str = PERFORMER_INTERNAL
+    contractor_id: Optional[int] = None
+    contractor_name: Optional[str] = None
     priority: int
-    status: str
-    blocked_reason: Optional[str] = None
-    blocked_since: Optional[dt.date] = None
+    status: str                       # לעלה - הסטטוס שנקבע; למשימת אב - מחושב מתתי-המשימות
+    is_leaf: bool = True
+    status_note: Optional[str] = None
+    status_since: Optional[dt.date] = None
+    actual_cost: Optional[float] = None   # מוצג רק למי שיש לו הרשאת עלויות
+    depends_on: List[str] = []
+    waiting_for: List[str] = []       # כותרות התלויות שעוד לא הושלמו (כולל של משימות האב)
+    locked: bool = False
+    path: List[str] = []              # כותרות משימות האב, מהשלב הראשי
+
+
+class ChecklistNode(TaskOut):
+    depth: int
+    leaves: int
+    done_leaves: int
+    progress_pct: float
+    total_cost: Optional[float] = None
+    children: List["ChecklistNode"] = []
+
+
+class ChecklistOut(BaseModel):
+    project_id: int
+    nodes: List[ChecklistNode]
+    leaves: int
+    done_leaves: int
+    progress_pct: float
+    total_cost: Optional[float] = None
+
+
+class TaskHistoryItem(BaseModel):
+    at: dt.datetime
+    by: str
+    old_status: Optional[str]
+    new_status: Optional[str]
+    note: Optional[str]
+    cost: Optional[float] = None
+    override_reason: Optional[str]
 
 
 class ExpenseOut(BaseModel):
@@ -158,19 +255,21 @@ class FileOut(BaseModel):
 
 
 class ProjectSummary(BaseModel):
-    """שורה ברשימת הפרויקטים - סכומים מחושבים במסד, בלי לטעון משימות/הוצאות/קבצים."""
+    """שורה ברשימת אזורי העבודה - סכומים מחושבים במסד. משימות = עלים בצ'קליסט (בלי משימות אב)."""
     id: int
     name: str
     initial_budget: float
     members: List[str]
-    spent: float
+    spent: float                      # עלויות המשימות + הוצאות
+    task_costs: float
+    expenses_total: float
     remaining: float
     spent_pct: float
     tasks: int
     done: int
     open: int
     done_pct: float
-    blocked: int
+    waiting: int                      # עלים שממתינים לגורם חיצוני
     files: int
 
 
