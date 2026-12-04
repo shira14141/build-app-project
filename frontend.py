@@ -1,10 +1,11 @@
+import os
 import streamlit as st
 import requests
 import plotly.express as px
 import pandas as pd
 from datetime import datetime
 
-API_URL = "https://build-app-project.onrender.com"
+API_URL = os.getenv("API_URL", "https://build-app-project.onrender.com")
 
 # הגדרת דף בודדת ויחידה
 st.set_page_config(page_title="מערכת ניהול בנייה", layout="wide")
