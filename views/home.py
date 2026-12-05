@@ -78,5 +78,5 @@ def home():
 home()
 
 with st.container(horizontal=True):
-    st.page_link("views/projects.py", label="כל הפרויקטים", icon="🏗️")
+    st.page_link("views/projects.py", label="כל אזורי העבודה", icon="🛣️")
     st.page_link("views/calendar.py", label="היומן המלא", icon="📅")

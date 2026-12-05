@@ -72,10 +72,10 @@ def _handle_session_errors(error):
     return False
 
 
-def load(fn, *args):
+def load(fn, *args, **kwargs):
     """מחזיר (נתונים, None) או (None, הודעת שגיאה) - בלי לזרוק חריגה לתוך המסך."""
     try:
-        return fn(*args), None
+        return fn(*args, **kwargs), None
     except api.ApiError as e:
         if _handle_session_errors(e):
             st.rerun()
@@ -265,6 +265,9 @@ _CSS = """
 [data-testid="stButtonGroup"] button { min-height: 44px; }
 [data-testid="stPageLink"] a { min-height: 40px; display: flex; align-items: center; }
 
+/* צ'קליסט: הזחה של תתי-משימות (מימין, בעברית) */
+[class*="st-key-indent"] { padding-inline-start: 1rem; border-inline-start: 3px solid rgba(128, 128, 128, 0.25); }
+
 /* מדדים ככרטיסים עדינים */
 [data-testid="stMetric"] { background: rgba(128, 128, 128, 0.08); border-radius: 0.6rem; padding: 0.6rem 0.9rem; }
 
@@ -276,6 +279,9 @@ _CSS = """
   [class*="st-key-kpis"] [data-testid="stHorizontalBlock"] { flex-wrap: wrap; gap: 0.5rem; }
   [class*="st-key-kpis"] [data-testid="stColumn"] { flex: 1 1 calc(50% - 0.5rem) !important;
                                                     min-width: calc(50% - 0.5rem) !important; }
+  /* כפתורי סטטוס צפופים יותר - ארבעה בשורה אחת גם במסך של 375px */
+  [data-testid="stButtonGroup"] button { padding: 0 0.3rem; font-size: 0.82rem; min-width: 0; }
+  [data-testid="stButtonGroup"] > div { flex-wrap: nowrap; }
   /* כפתורי שליחה ופעולה ראשית לרוחב המסך */
   .stFormSubmitButton button, .stButton button[kind="primary"] { width: 100%; }
 }
@@ -291,6 +297,15 @@ def status_label(status):
     return STATUS_LABELS.get(status, status)
 
 
+# תוויות קצרות לכפתורי הסטטוס - ארבעה כפתורים צריכים להיכנס בשורה אחת גם בטלפון
+STATUS_SHORT = {STATUS_NOT_STARTED: "⚪ טרם", STATUS_IN_PROGRESS: "🔨 בביצוע", STATUS_WAITING: "⏳ ממתין",
+                STATUS_DONE: "✅ הושלם"}
+
+
+def status_short(status):
+    return STATUS_SHORT.get(status, status_label(status))
+
+
 def performer_text(task):
     """מי מבצע: 🏗️ קבלן חיצוני, או 🏠 הצוות הפנימי (עם האחראי, אם יש)."""
     if task.get("performer_type") == PERFORMER_EXTERNAL:
@@ -301,9 +316,9 @@ def performer_text(task):
 def task_label(task, show_assignee=False):
     status_icon = {STATUS_DONE: "✅ ", STATUS_WAITING: "⏳ "}.get(task["status"], "")
     lock = "🔒 " if task.get("locked") and task["status"] == STATUS_NOT_STARTED else ""
-    urgency = "🔥" if task["priority"] >= URGENT_PRIORITY else "📌"
+    urgency = "🔥 " if task["priority"] >= URGENT_PRIORITY else ""  # סימון רק לדחופות - פחות רעש
     assignee = f" ({performer_text(task)})" if show_assignee else ""
-    return f"{lock}{status_icon}{urgency} **{task['title']}**{assignee}"
+    return f"{lock}{status_icon}{urgency}**{task['title']}**{assignee}"
 
 
 def blocked_days(task):
@@ -349,7 +364,7 @@ def status_buttons(current_status, key, setter, *ids, disabled=False, options=ST
            f"_{st.session_state.get('_status_gen', 0)}")
     st.segmented_control("סטטוס", options, default=current_status if current_status in options else None,
                          key=key, disabled=bool(disabled), label_visibility="collapsed", width="stretch",
-                         format_func=status_label,
+                         format_func=status_short,
                          on_change=_on_status_change, args=(setter, key, current_status, ids, blocking_id),
                          help=disabled if isinstance(disabled, str) else (
                              "רק מנהל או האחראי על המשימה יכולים לשנות סטטוס" if disabled else None))
@@ -364,7 +379,7 @@ def _cancel_blocking():
     st.session_state["_status_gen"] = st.session_state.get("_status_gen", 0) + 1
 
 
-def _blocking_form(task, project_id, key_prefix):
+def waiting_note_form(task, project_id, key_prefix):
     """טופס קצר שנפתח בתוך הכרטיס אחרי לחיצה על 'ממתין לגורם חיצוני': למה ומול מי."""
     with st.form(f"{key_prefix}_block_{task['id']}"):
         reason = st.text_input("הערת סטטוס (מומלץ)", max_chars=500,
@@ -378,7 +393,7 @@ def _blocking_form(task, project_id, key_prefix):
                       success="הסטטוס עודכן.")
 
 
-def _status_disabled_reason(task):
+def status_disabled_reason(task):
     """None = אפשר לשנות; אחרת - ההסבר למה הכפתורים נעולים."""
     if not task.get("is_leaf", True):
         return "הסטטוס של משימה עם תתי-משימות מחושב מתתי-המשימות"
@@ -401,7 +416,7 @@ def task_card(task, project_id, key_prefix, project_name=None, allow_delete=Fals
             st.warning(blocked_text(task))
         elif task.get("status_note"):
             st.caption(f"📝 {task['status_note']}")
-        disabled_reason = _status_disabled_reason(task)
+        disabled_reason = status_disabled_reason(task)
         if disabled_reason and disabled_reason.startswith("🔒"):
             st.caption(disabled_reason)
         with st.container(horizontal=True, vertical_alignment="center"):
@@ -411,7 +426,7 @@ def task_card(task, project_id, key_prefix, project_name=None, allow_delete=Fals
                 delete_button(st, f"{key_prefix}_del_{task['id']}", api.delete_task, project_id, task["id"],
                               success="המשימה נמחקה.")
         if st.session_state.get(BLOCKING_KEY) == task["id"]:
-            _blocking_form(task, project_id, key_prefix)
+            waiting_note_form(task, project_id, key_prefix)
 
 
 def personal_task_row(pt, key_prefix):

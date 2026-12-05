@@ -66,7 +66,7 @@ home_page = st.Page("views/home.py", title="היום", icon="🏠", url_path="ho
 calendar_page = st.Page("views/calendar.py", title="הפגישות שלי", icon="📅", url_path="calendar")
 pages = [
     home_page,
-    st.Page("views/projects.py", title="פרויקטים", icon="🏗️", url_path="projects"),
+    st.Page("views/projects.py", title="אזורי עבודה", icon="🛣️", url_path="projects"),
     st.Page("views/work_log.py", title="יומן עבודה", icon="📝", url_path="work-log"),
     calendar_page,
 ]

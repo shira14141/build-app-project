@@ -297,3 +297,13 @@ def test_status_note_history_and_open_tasks(client, auth):
     assert set(open_tasks) == {"תאורה", "אבני שפה"}          # עלים בלבד - בלי "שלב 1"
     assert open_tasks["תאורה"]["path"] == ["שלב 1"]
     assert open_tasks["אבני שפה"]["locked"] and open_tasks["אבני שפה"]["waiting_for"] == ["שלב 1"]
+
+
+def test_summary_shows_current_stage(client, auth):
+    pid = new_area(client, auth, template="road", name="כביש שלב נוכחי")
+    summary = lambda: next(p for p in client.get("/projects/", headers=auth(ADMIN)).json() if p["id"] == pid)
+    assert summary()["current_stage"] == "שלב 1 – תשתיות"
+    infra = checklist(client, auth, pid)["nodes"][0]
+    for leaf in infra["children"]:
+        patch(client, auth, pid, leaf["id"], status="done")
+    assert summary()["current_stage"] == "שלב 2 – As-Made"

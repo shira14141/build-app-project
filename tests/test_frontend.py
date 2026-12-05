@@ -118,7 +118,8 @@ def test_login_page_renders(live_api):
     assert [t.label for t in at.text_input] == ["שם משתמש", "סיסמה"]
 
 
-def test_login_flow_through_ui(live_api):
+def test_login_flow_through_ui(live_api, auth):
+    auth(ADMIN)  # מוודא שהסיסמה ההתחלתית כבר הוחלפה (לא תלוי בסדר הרצת הבדיקות)
     at = AppTest.from_file(FRONTEND, default_timeout=30).run()
     at.text_input[0].input(ADMIN)
     at.text_input[1].input(NEW_PASSWORD)
@@ -154,16 +155,18 @@ def test_ui_hides_actions_by_role(live_api, client, auth, sample_project):
     contractor = project_page(CONTRACTOR)
     admin_buttons = {b.label for b in admin.button}
     contractor_buttons = {b.label for b in contractor.button}
-    assert "הוסף משימה לפרויקט" in admin_buttons
-    assert "הוסף משימה לפרויקט" not in contractor_buttons
+    assert "➕ שלב חדש" in admin_buttons                 # מנהל בונה את הצ'קליסט
+    assert "➕ שלב חדש" not in contractor_buttons
+    assert "🛠️ עריכת מבנה" in [t.label for t in admin.toggle]
+    assert "🛠️ עריכת מבנה" not in [t.label for t in contractor.toggle]
     assert "הגדרות" in section_options(admin)  # האימוג׳י מוצג בנפרד כאייקון
     assert "הגדרות" not in section_options(contractor)
+    assert "תקציב" in section_options(admin) and "תקציב" not in section_options(contractor)   # עלויות - רק למנהלים
     # הקבלן יכול לשנות סטטוס של המשימה שלו (כפתורי סטטוס = button_group ב-AppTest)
-    status = [b for b in contractor.get("button_group") if f"p_{sample_project}_t_" in b.proto.id][0]
+    task_id = client.get(f"/projects/{sample_project}", headers=auth(ADMIN)).json()["task_list"][0]["id"]
+    status = [b for b in contractor.get("button_group") if f"cl_{task_id}" in b.proto.id][0]
     assert not status.proto.disabled
-    # ואין לו כפתורי מחיקת משימה
-    assert not [b for b in contractor.button if b.key and b.key.startswith(f"p_{sample_project}_del_")]
-    assert [b for b in admin.button if b.key and b.key.startswith(f"p_{sample_project}_del_")]
+    assert "✏️" in contractor_buttons                       # חלון עדכון (הערה) - גם לקבלן
 
 
 def test_users_page_admin_only(live_api, client, auth):
@@ -288,3 +291,89 @@ def test_table_mode_renders_for_manager(live_api, client, auth, sample_project):
     # לקבלן אין מצב טבלה בכלל
     contractor = project_section(client, auth, CONTRACTOR, sample_project)
     assert "✏️ עריכה בטבלה" not in [t.label for t in contractor.toggle]
+
+
+# =========================================================
+# צ'קליסט היררכי בממשק
+# =========================================================
+def tree():
+    """עץ בצורה שהשרת מחזיר: שלב A עם משימה A1 שיש לה תת-משימה A1a; שלב B עלה."""
+    def node(i, title, depth, path, children=(), status="not_started", leaves=1, done=0, depends_on=()):
+        return {"id": i, "title": title, "depth": depth, "path": list(path), "children": list(children),
+                "status": status, "leaves": leaves, "done_leaves": done, "depends_on": list(depends_on),
+                "locked": False, "is_leaf": not children, "total_cost": None}
+    a1a = node("a1a", "A1a", 3, ["A", "A1"])
+    a1 = node("a1", "A1", 2, ["A"], [a1a])
+    a2 = node("a2", "A2", 2, ["A"], status="done", done=1)
+    a = node("a", "A", 1, [], [a1, a2], status="in_progress", leaves=2, done=1)
+    b = node("b", "B", 1, [], depends_on=["a"])
+    return [a, b]
+
+
+def test_checklist_move_targets_respect_depth():
+    import checklist_ui
+    nodes = tree()
+    a1 = nodes[0]["children"][0]
+    targets = dict(checklist_ui.move_targets(nodes, a1))
+    # A1 בגובה 2 (עם תת-משימה): אפשר כשלב ראשי או תחת שלב (עומק 1), לא תחת משימה בעומק 2 ולא תחת עצמה
+    assert None in targets and "b" in targets and "a" in targets
+    assert "a2" not in targets and "a1a" not in targets and "a1" not in targets
+    leaf = nodes[0]["children"][1]   # A2 - עלה
+    assert "a2" not in dict(checklist_ui.move_targets(nodes, leaf))
+    assert "a1" in dict(checklist_ui.move_targets(nodes, leaf))   # עלה יכול להיכנס תחת משימה בעומק 2
+
+
+def test_checklist_dependency_candidates_exclude_family():
+    import checklist_ui
+    nodes = tree()
+    a1 = nodes[0]["children"][0]
+    candidates = dict(checklist_ui.dependency_candidates(nodes, a1))
+    assert set(candidates) == {"a2", "b"}                     # בלי A (אב), A1a (תת-משימה) ובלי עצמה
+    assert candidates["a2"] == "A › A2"
+
+
+def test_stage_label():
+    import checklist_ui
+    stage = dict(tree()[0], total_cost=1500.0)
+    assert checklist_ui.stage_label(stage, show_costs=True) == "🔨 A · 1/2 · ₪1,500"
+    assert checklist_ui.stage_label(stage, show_costs=False) == "🔨 A · 1/2"
+    locked = dict(tree()[1], locked=True)
+    assert checklist_ui.stage_label(locked, show_costs=False).startswith("🔒")
+
+
+def test_checklist_page_renders_tree(live_api, client, auth):
+    res = client.post("/projects/", headers=auth(ADMIN),
+                      json={"name": "כביש מסך", "members": [CONTRACTOR], "template": "road"})
+    pid = res.json()["id"]
+    for user in (ADMIN, CONTRACTOR):
+        at = logged_in_app(client, auth, user)
+        at.switch_page("views/projects.py")
+        at.query_params["id"] = str(pid)
+        at.run()
+        assert_clean(at, f"checklist {user}")
+        labels = [e.label for e in at.expander]
+        assert any("שלב 1 – תשתיות" in l for l in labels) and any(l.startswith("🔒") and "As-Made" in l for l in labels)
+    # מצב עריכת מבנה (מנהל): כפתורי סידור ומבנה
+    at = logged_in_app(client, auth, ADMIN)
+    at.switch_page("views/projects.py")
+    at.query_params["id"] = str(pid)
+    at.session_state[f"structure_mode_{pid}"] = True
+    at.run()
+    assert_clean(at, "structure mode")
+    assert "⚙️ מבנה" in [b.label for b in at.button]
+
+
+def test_areas_list_cards_and_quick_add_form(live_api, client, auth):
+    client.post("/projects/", headers=auth(MANAGER), json={"name": "כביש כרטיס", "template": "road"})
+    at = logged_in_app(client, auth, MANAGER)
+    at.switch_page("views/projects.py").run()
+    assert_clean(at, "areas list")
+    assert any(b.label == "פתח" for b in at.button)                          # כרטיס לכל אזור
+    assert any("שלב נוכחי: שלב 1 – תשתיות" in c.value for c in at.caption)
+    assert [t for t in at.text_input if t.label == "שם האזור"]               # יצירה מהירה לפי שם
+    assert any(t.label.startswith("להתחיל מצ'קליסט") and t.value for t in at.toggle)
+    # (לחיצה על "צור" לא נבדקת כאן: AppTest לא תומך בלחיצה בדף עם segmented_control;
+    #  יצירה מתבנית נבדקת ב-test_checklist.py)
+    contractor = logged_in_app(client, auth, CONTRACTOR)
+    contractor.switch_page("views/projects.py").run()
+    assert not [t for t in contractor.text_input if t.label == "שם האזור"]   # לקבלן אין יצירת אזור

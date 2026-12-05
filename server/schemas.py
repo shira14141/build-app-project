@@ -271,6 +271,7 @@ class ProjectSummary(BaseModel):
     done_pct: float
     waiting: int                      # עלים שממתינים לגורם חיצוני
     files: int
+    current_stage: Optional[str] = None   # השלב הראשון (לפי הסדר) שעוד לא הושלם
 
 
 class ProjectDetail(ProjectSummary):

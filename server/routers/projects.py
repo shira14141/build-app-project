@@ -44,6 +44,11 @@ def build_summaries(db: Session, projects: list[Project]) -> list[ProjectSummary
             done[pid] += count
         elif status == STATUS_WAITING:
             waiting[pid] += count
+    graph = load_graph(db, ids)
+    current_stage = {}
+    for pid in ids:
+        open_stage = next((r for r in graph.roots(pid) if graph.effective_status(r) != STATUS_DONE), None)
+        current_stage[pid] = graph.tasks[open_stage].title if open_stage else None
     members = defaultdict(list)
     for pid, username in (db.query(ProjectMember.project_id, ProjectMember.username)
                           .filter(ProjectMember.project_id.in_(ids)).order_by(ProjectMember.username)):
@@ -62,7 +67,7 @@ def build_summaries(db: Session, projects: list[Project]) -> list[ProjectSummary
             remaining=budget - used, spent_pct=used / budget * 100 if budget > 0 else 0.0,
             tasks=total, done=completed, open=total - completed,
             done_pct=completed / total * 100 if total else 100.0, waiting=waiting[p.id],
-            files=files.get(p.id, 0),
+            files=files.get(p.id, 0), current_stage=current_stage.get(p.id),
         ))
     return result
 
