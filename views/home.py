@@ -9,7 +9,7 @@ import streamlit as st
 
 import api
 import ui
-from constants import PERM_MANAGE_TASKS, PERM_WRITE_WORK_LOG, STATUS_BLOCKED, STATUS_DONE, URGENT_PRIORITY
+from constants import PERM_MANAGE_TASKS, PERM_WRITE_WORK_LOG, STATUS_WAITING, STATUS_DONE, URGENT_PRIORITY
 
 HEBREW_DAYS = ["שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת", "ראשון"]
 today = date.today()
@@ -33,17 +33,17 @@ def home():
 
     me = ui.current_user()
     # שלי: חסומות קודם, אחר כך לפי דחיפות (השרת כבר מיין לפי דחיפות)
-    mine = sorted((t for t in tasks if t["assigned_to"] == me), key=lambda t: t["status"] != STATUS_BLOCKED)
-    blocked_others = [t for t in tasks if t["status"] == STATUS_BLOCKED and t["assigned_to"] != me]
+    mine = sorted((t for t in tasks if t["assigned_to"] == me), key=lambda t: t["status"] != STATUS_WAITING)
+    blocked_others = [t for t in tasks if t["status"] == STATUS_WAITING and t["assigned_to"] != me]
     urgent_others = ([t for t in tasks if t["assigned_to"] != me and t["priority"] >= URGENT_PRIORITY
-                      and t["status"] != STATUS_BLOCKED] if ui.can(PERM_MANAGE_TASKS) else [])
+                      and t["status"] != STATUS_WAITING] if ui.can(PERM_MANAGE_TASKS) else [])
     todays = sorted((m for m in (meetings or []) if m.get("date") == today_str),
                     key=lambda m: (m["status"] == STATUS_DONE, -m["priority"]))
 
     ui.metrics_grid([
         ("המשימות שלי", len(mine)),
         ("דחופות", sum(t["priority"] >= URGENT_PRIORITY for t in mine) + len(urgent_others)),
-        ("חסימות פתוחות", sum(t["status"] == STATUS_BLOCKED for t in tasks)),
+        ("ממתין לגורם חיצוני", sum(t["status"] == STATUS_WAITING for t in tasks)),
         ("פגישות היום", sum(m["status"] != STATUS_DONE for m in todays)),
     ], key="home")
 
@@ -55,7 +55,7 @@ def home():
 
     if blocked_others:
         # חסימות של אחרים בפרויקטים שלי - כולם באתר צריכים לדעת מה עוצר את העבודה
-        with st.expander(f"🚧 חסימות בפרויקטים שלך ({len(blocked_others)})", expanded=True):
+        with st.expander(f"⏳ ממתין לגורמים חיצוניים בפרויקטים שלך ({len(blocked_others)})", expanded=True):
             for task in sorted(blocked_others, key=ui.blocked_days, reverse=True):
                 ui.task_card(task, task["project_id"], "home_blocked", project_name=task["project_name"])
 
@@ -78,5 +78,5 @@ def home():
 home()
 
 with st.container(horizontal=True):
-    st.page_link("views/projects.py", label="כל הפרויקטים", icon="🏗️")
+    st.page_link("views/projects.py", label="כל אזורי העבודה", icon="🛣️")
     st.page_link("views/calendar.py", label="היומן המלא", icon="📅")

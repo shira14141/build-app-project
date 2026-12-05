@@ -6,7 +6,7 @@ import streamlit as st
 
 import api
 import ui
-from constants import MAX_CREW_ROWS, MAX_WORKERS_PER_ROW, PERM_MANAGE_WORK_LOGS, STATUS_BLOCKED
+from constants import MAX_CREW_ROWS, MAX_WORKERS_PER_ROW, PERM_MANAGE_WORK_LOGS, STATUS_WAITING
 
 CREW_NAME, CREW_WORKERS = "צוות / קבלן", "עובדים"
 
@@ -44,13 +44,14 @@ def _date_label(iso):
 
 
 def render_open_blockers(project):
-    """חסימות פתוחות בפרויקט - מוצג מעל הטופס, כדי שמי שמדווח יראה מה עדיין עוצר את העבודה."""
-    blocked = [t for t in project.get("task_list", []) if t["status"] == STATUS_BLOCKED]
+    """משימות שממתינות לגורם חיצוני - מוצג מעל הטופס, כדי שמי שמדווח יראה מה עדיין עוצר את העבודה."""
+    blocked = [t for t in project.get("task_list", [])
+               if t["status"] == STATUS_WAITING and t.get("is_leaf", True)]
     if not blocked:
         return
-    with st.expander(f"🚧 חסימות פתוחות בפרויקט ({len(blocked)})", expanded=True):
+    with st.expander(f"⏳ ממתין לגורם חיצוני בפרויקט ({len(blocked)})", expanded=True):
         for task in sorted(blocked, key=ui.blocked_days, reverse=True):
-            st.markdown(f"**{task['title']}** · {task['assigned_to']}  \n{ui.blocked_text(task)}")
+            st.markdown(f"**{task['title']}** · {ui.performer_text(task)}  \n{ui.blocked_text(task)}")
 
 
 def render_history(project_id, limit_note=True):

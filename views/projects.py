@@ -1,22 +1,23 @@
-"""דף ניהול פרויקטים.
+"""דף אזורי העבודה (פרויקטים).
 
-בלי פרמטר בכתובת: רשימת הפרויקטים שהמשתמש רשאי לראות, בטבלה עם חיפוש וסינון.
-עם ?id=<מזהה>: דף פרויקט בודד (אפשר לשמור אותו כסימנייה או לשלוח קישור).
+בלי פרמטר בכתובת: כל אזורי העבודה שהמשתמש רשאי לראות - ככרטיסים או בטבלה, עם חיפוש וסינון.
+עם ?id=<מזהה>: דף אזור עבודה בודד, עם הצ'קליסט (אפשר לשמור אותו כסימנייה או לשלוח קישור).
 הכפתורים מוצגים לפי ההרשאות של המשתמש; השרת בודק את ההרשאות שוב בכל פעולה.
 """
 import pandas as pd
 import streamlit as st
 
 import api
+import checklist_ui
 import ui
 import worklog_ui
-from constants import (PERM_WRITE_WORK_LOG, DEKEL_CATALOG, PERM_CREATE_PROJECT, PERM_DELETE_ANY_FILE, PERM_DELETE_PROJECT,
-                       PERM_EDIT_PROJECT, PERM_MANAGE_BUDGET, PERM_MANAGE_TASKS, PERM_UPLOAD_FILES, STATUS_BLOCKED, STATUS_DONE,
-                       STATUS_IN_PROGRESS, STATUS_PENDING, STATUSES)
+from constants import (PERM_MANAGE_COSTS, PERM_WRITE_WORK_LOG, DEKEL_CATALOG, PERM_CREATE_PROJECT, PERM_DELETE_ANY_FILE, PERM_DELETE_PROJECT,
+                       PERM_EDIT_PROJECT, PERM_MANAGE_BUDGET, PERM_MANAGE_TASKS, PERM_UPLOAD_FILES, STATUS_WAITING, STATUS_DONE,
+                       STATUS_IN_PROGRESS, STATUS_LABELS, STATUS_NOT_STARTED, STATUSES)
 
 SECTION_TASKS, SECTION_TEAM, SECTION_LOG, SECTION_BUDGET, SECTION_FILES, SECTION_SETTINGS = (
-    "📋 משימות", "👷 צוות", "📝 יומן", "💰 תקציב", "📂 קבצים", "⚙️ הגדרות")
-FILTER_ALL, FILTER_RISK, FILTER_BLOCKED, FILTER_OPEN = "הכל", "בסיכון", "עם חסימות", "עם משימות פתוחות"
+    "📋 צ'קליסט", "👷 צוות", "📝 יומן", "💰 תקציב", "📂 קבצים", "⚙️ הגדרות")
+FILTER_ALL, FILTER_RISK, FILTER_BLOCKED, FILTER_OPEN = "הכל", "בסיכון", "ממתין לגורם חיצוני", "עם משימות פתוחות"
 
 
 def open_project(project_id):
@@ -36,128 +37,150 @@ def active_usernames():
 
 
 # =========================================================
-# רשימת הפרויקטים
+# אזורי העבודה
 # =========================================================
+VIEW_CARDS, VIEW_TABLE = "🗂️ כרטיסים", "📊 טבלה"
+
+
 def render_create_form():
-    with st.expander("➕ יצירת פרויקט חדש"):
-        with st.form("new_project_form"):
-            col1, col2 = st.columns(2)
-            name = col1.text_input("שם הפרויקט")
-            budget = col1.number_input("תקציב ראשוני", min_value=0.0, step=1000.0)
-            members = col2.multiselect("שותפי עבודה", options=[u for u in active_usernames() if u != ui.current_user()],
-                                       help="רק שותפים יראו את הפרויקט. אתה מצורף אוטומטית.")
-            if st.form_submit_button("צור פרויקט חדש", type="primary"):
+    """אזור עבודה חדש: מספיק שם. אפשר להתחיל מתבנית 'כביש סטנדרטי' (3 שלבים עם תלויות)."""
+    with st.expander("➕ אזור עבודה חדש"):
+        with st.form("new_project_form", clear_on_submit=True):
+            name = st.text_input("שם האזור", placeholder="למשל: כביש 5")
+            use_template = st.toggle("להתחיל מצ'קליסט 'כביש סטנדרטי' (תשתיות ← As-Made ← עבודות המשך)", value=True)
+            with st.expander("פרטים נוספים (אפשר גם אחר כך)"):
+                budget = st.number_input("תקציב", min_value=0.0, step=1000.0)
+                members = st.multiselect("שותפי עבודה",
+                                         options=[u for u in active_usernames() if u != ui.current_user()],
+                                         help="רק שותפים יראו את האזור. אתה מצורף אוטומטית.")
+            if st.form_submit_button("צור אזור עבודה", type="primary"):
                 if not name.strip():
-                    st.warning("יש למלא שם לפרויקט.")
-                else:
-                    ui.submit_action(api.create_project, name.strip(), budget, members,
-                                     success=f"הפרויקט '{name.strip()}' נוצר בהצלחה!")
+                    st.warning("יש למלא שם לאזור העבודה.")
+                    return
+                created, error = ui.load(api.create_project, name.strip(), budget, members,
+                                         "road" if use_template else None)
+                if error:
+                    st.error(error)
+                    return
+                ui.flash("success", f"אזור העבודה '{name.strip()}' נוצר.")
+                open_project(created["id"])
+                st.rerun()
 
 
-def render_list():
-    st.title("🏗️ פרויקטים")
-    if ui.can(PERM_CREATE_PROJECT):
-        render_create_form()
+def area_matches(p, search, status_filter, only_mine):
+    risk = ui.project_risk(p)
+    if search and search not in p["name"] and not any(search in m for m in p["members"]):
+        return False
+    if only_mine and ui.current_user() not in p["members"]:
+        return False
+    if status_filter == FILTER_RISK and not risk:
+        return False
+    if status_filter == FILTER_OPEN and not p["open"]:
+        return False
+    if status_filter == FILTER_BLOCKED and not p["waiting"]:
+        return False
+    return True
 
-    projects, error = ui.load(api.get_projects)
-    if error:
-        st.error(f"לא ניתן לטעון את הפרויקטים: {error}")
-        return
-    if not projects:
-        st.info("אין עדיין פרויקטים שאתה שותף בהם.")
-        return
 
-    f1, f2, f3 = st.columns([2, 2, 1], vertical_alignment="bottom")
-    search = f1.text_input("🔍 חיפוש לפי שם פרויקט או שותף", key="projects_search")
-    status_filter = f2.segmented_control("סינון", [FILTER_ALL, FILTER_RISK, FILTER_BLOCKED, FILTER_OPEN],
-                                         default=FILTER_ALL, key="projects_filter") or FILTER_ALL
-    only_mine = f3.toggle("רק שלי", key="projects_only_mine")
+def render_area_card(p):
+    with st.container(border=True):
+        st.markdown(f"#### 🛣️ {p['name']}")
+        if p["tasks"]:
+            st.progress(p["done_pct"] / 100, text=f"{p['done']}/{p['tasks']} משימות הושלמו")
+        else:
+            st.caption("אין עדיין צ'קליסט")
+        if p.get("current_stage"):
+            st.caption(f"📍 שלב נוכחי: {p['current_stage']}")
+        elif p["tasks"]:
+            st.caption("✅ כל השלבים הושלמו")
+        with st.container(horizontal=True):
+            if p["waiting"]:
+                st.badge(f"{p['waiting']} ממתינים לגורם חיצוני", icon="⏳", color="orange")
+            risk = ui.project_risk(p)
+            if risk:
+                st.badge("חריגה בתקציב" if risk[0] == "warn" else "בסיכון", icon="🚨", color="red")
+            if ui.can(PERM_MANAGE_COSTS) and (p["spent"] or p["initial_budget"]):
+                budget = f" מתוך {ui.money(p['initial_budget'])}" if p["initial_budget"] else ""
+                st.badge(f"{ui.money(p['spent'])}{budget}", icon="💰", color="gray")
+        st.button("פתח", key=f"open_area_{p['id']}", on_click=open_project, args=(p["id"],),
+                  use_container_width=True)
 
-    rows = []
-    for p in projects:
-        risk = ui.project_risk(p)
-        if search and search not in p["name"] and not any(search in m for m in p["members"]):
-            continue
-        if only_mine and ui.current_user() not in p["members"]:
-            continue
-        if status_filter == FILTER_RISK and not risk:
-            continue
-        if status_filter == FILTER_OPEN and not p["open"]:
-            continue
-        if status_filter == FILTER_BLOCKED and not p["blocked"]:
-            continue
-        # העמודות החשובות ראשונות - כך הן נראות גם בטלפון בלי גלילה הצידה
-        rows.append({
-            "מצב": {"high": "🚨", "warn": "⚠️"}[risk[0]] if risk else "✅", "שם": p["name"],
-            "ניצול": p["spent_pct"], "משימות פתוחות": p["open"], "חסומות": p["blocked"],
-            "התקדמות": p["done_pct"],
-            "תקציב": p["initial_budget"], "הוצאות": p["spent"], "שותפים": ", ".join(p["members"]),
-            "קבצים": p["files"], "id": p["id"],
-        })
 
-    st.caption(f"מוצגים {len(rows)} מתוך {len(projects)} פרויקטים · הקש על שורה כדי לפתוח את הפרויקט")
-    if not rows:
-        st.info("אין פרויקטים שמתאימים לסינון.")
-        return
-
+def render_area_table(areas):
+    rows = [{
+        "שם": p["name"], "שלב נוכחי": p.get("current_stage") or "—", "התקדמות": p["done_pct"],
+        "משימות פתוחות": p["open"], "ממתינות": p["waiting"], "ניצול": p["spent_pct"],
+        "תקציב": p["initial_budget"], "הוצאות": p["spent"], "שותפים": ", ".join(p["members"]), "id": p["id"],
+    } for p in areas]
     event = st.dataframe(
         pd.DataFrame(rows), hide_index=True, on_select="rerun", selection_mode="single-row", key="projects_table",
         column_config={
             "id": st.column_config.NumberColumn("מזהה", width="small"),
-            "מצב": st.column_config.TextColumn(width="small"),
             "משימות פתוחות": st.column_config.NumberColumn("פתוחות", width="small"),
-            "חסומות": st.column_config.NumberColumn("🚧", width="small", help="משימות חסומות"),
+            "ממתינות": st.column_config.NumberColumn("⏳", width="small", help="משימות שממתינות לגורם חיצוני"),
             "תקציב": st.column_config.NumberColumn("תקציב (₪)", format="localized"),
             "הוצאות": st.column_config.NumberColumn("הוצאות (₪)", format="localized"),
             "ניצול": st.column_config.ProgressColumn("ניצול תקציב", format="%.0f%%", min_value=0, max_value=100),
             "התקדמות": st.column_config.ProgressColumn("משימות שהושלמו", format="%.0f%%", min_value=0,
                                                        max_value=100),
         },
+        column_order=None if ui.can(PERM_MANAGE_COSTS) else
+        ["שם", "שלב נוכחי", "התקדמות", "משימות פתוחות", "ממתינות", "שותפים"],
     )
     if event.selection.rows:
         open_project(rows[event.selection.rows[0]]["id"])
         st.rerun()
 
 
+def render_list():
+    st.title("🛣️ אזורי עבודה")
+    if ui.can(PERM_CREATE_PROJECT):
+        render_create_form()
+
+    projects, error = ui.load(api.get_projects)
+    if error:
+        st.error(f"לא ניתן לטעון את אזורי העבודה: {error}")
+        return
+    if not projects:
+        st.info("אין עדיין אזורי עבודה שאתה שותף בהם.")
+        return
+
+    f1, f2, f3 = st.columns([2, 2, 1], vertical_alignment="bottom")
+    search = f1.text_input("🔍 חיפוש לפי שם או שותף", key="projects_search")
+    status_filter = f2.segmented_control("סינון", [FILTER_ALL, FILTER_RISK, FILTER_BLOCKED, FILTER_OPEN],
+                                         default=FILTER_ALL, key="projects_filter") or FILTER_ALL
+    only_mine = f3.toggle("רק שלי", key="projects_only_mine")
+    areas = [p for p in projects if area_matches(p, search, status_filter, only_mine)]
+
+    v1, v2 = st.columns([3, 1], vertical_alignment="center")
+    v1.caption(f"מוצגים {len(areas)} מתוך {len(projects)} אזורי עבודה")
+    view = v2.segmented_control("תצוגה", [VIEW_CARDS, VIEW_TABLE], default=VIEW_CARDS, key="areas_view",
+                                label_visibility="collapsed") or VIEW_CARDS
+    if not areas:
+        st.info("אין אזורי עבודה שמתאימים לסינון.")
+        return
+    if view == VIEW_TABLE:
+        render_area_table(areas)
+        return
+    # 3 כרטיסים בשורה במחשב; בטלפון העמודות נערמות - כרטיס אחד בשורה
+    for i in range(0, len(areas), 3):
+        for column, area in zip(st.columns(3), areas[i:i + 3]):
+            with column:
+                render_area_card(area)
+
+
 # =========================================================
 # דף פרויקט בודד
 # =========================================================
 def render_tasks(proj):
-    if not proj["task_list"]:
-        st.info("אין משימות בפרויקט.")
-    manage = ui.can(PERM_MANAGE_TASKS)
-    # חסומות קודם (דורשות טיפול), אחר כך לפי דחיפות; שהושלמו - בסוף, מקופלות
-    tasks = sorted(proj["task_list"],
-                   key=lambda x: (x["status"] == STATUS_DONE, x["status"] != STATUS_BLOCKED, -x["priority"]))
-    open_tasks = [t for t in tasks if t["status"] != STATUS_DONE]
-    done_tasks = [t for t in tasks if t["status"] == STATUS_DONE]
-    if manage and tasks and st.toggle("✏️ עריכה בטבלה", key=f"table_mode_{proj['id']}",
-                                      help="עריכה מרוכזת של כמה משימות בבת אחת - נוח במשרד. בטלפון עדיפים הכרטיסים."):
-        render_tasks_table(proj, tasks)
-        tasks = []  # במצב טבלה לא מציגים כרטיסים
-        open_tasks, done_tasks = [], []
-    for task in open_tasks:
-        ui.task_card(task, proj["id"], f"p_{proj['id']}", allow_delete=manage)
-    if done_tasks:
-        # משימות שהושלמו מקופלות - פחות עומס ויזואלי, במיוחד בטלפון
-        with st.expander(f"✅ הושלמו ({len(done_tasks)})"):
-            for task in done_tasks:
-                ui.task_card(task, proj["id"], f"p_{proj['id']}", allow_delete=manage)
-
-    if manage:
-        with st.form(f"add_task_{proj['id']}", clear_on_submit=True):
-            st.markdown("**➕ משימה חדשה**")
-            c1, c2, c3 = st.columns(3)
-            title = c1.text_input("מה צריך לעשות?")
-            assignee = c2.selectbox("שייך למי?", options=proj["members"], placeholder="אין שותפים בפרויקט")
-            priority = c3.slider("דחיפות", 1, 5, 3)
-            if st.form_submit_button("הוסף משימה לפרויקט"):
-                if not title.strip():
-                    st.warning("יש לכתוב מה צריך לעשות.")
-                elif not assignee:
-                    st.warning("יש לצרף שותפים לפרויקט (בהגדרות) לפני שמשייכים משימות.")
-                else:
-                    ui.submit_action(api.add_task, proj["id"], title, assignee, priority, success="המשימה נוספה.")
+    """הצ'קליסט ההיררכי (checklist_ui). למנהלים - גם עריכה מרוכזת בטבלה של כל המשימות (עלים)."""
+    leaves = [t for t in proj["task_list"] if t.get("is_leaf", True)]
+    if ui.can(PERM_MANAGE_TASKS) and leaves and st.toggle(
+            "📊 עריכה בטבלה", key=f"table_mode_{proj['id']}",
+            help="עריכה מרוכזת של כמה משימות בבת אחת - נוח במשרד. בטלפון עדיף הצ'קליסט."):
+        render_tasks_table(proj, sorted(leaves, key=lambda t: (t["path"], t["position"])))
+        return
+    checklist_ui.render(proj)
 
 
 def render_tasks_table(proj, tasks):
@@ -173,8 +196,9 @@ def render_tasks_table(proj, tasks):
                 ui.COL_ASSIGNEE: st.column_config.SelectboxColumn(options=proj["members"], required=True),
                 ui.COL_PRIORITY: st.column_config.NumberColumn(min_value=1, max_value=5, step=1, format="%d",
                                                                width="small", required=True),
-                ui.COL_STATUS: st.column_config.SelectboxColumn(options=STATUSES, required=True),
-                ui.COL_REASON: st.column_config.TextColumn(max_chars=500, help="חובה כשהסטטוס 'חסום'"),
+                ui.COL_STATUS: st.column_config.SelectboxColumn(options=[STATUS_LABELS[s] for s in STATUSES],
+                                                                required=True),
+                ui.COL_REASON: st.column_config.TextColumn(max_chars=2000, help="מה המצב מול הגורם האחראי"),
             })
         submitted = st.form_submit_button("💾 שמירת השינויים", type="primary")
     if not submitted:
@@ -205,16 +229,16 @@ def render_team(proj):
     if not rows:
         st.info("אין שותפים בפרויקט. אפשר לצרף אותם באזור ההגדרות.")
         return
-    blocked_people = [r["name"] for r in rows if r[STATUS_BLOCKED]]
+    blocked_people = [r["name"] for r in rows if r[STATUS_WAITING]]
     if blocked_people:
-        st.warning(f"🚧 יש חסימות פתוחות אצל: {', '.join(blocked_people)}")
+        st.warning(f"⏳ יש משימות שממתינות לגורם חיצוני אצל: {', '.join(blocked_people)}")
     st.dataframe(pd.DataFrame([{
         "שם": r["name"],
-        "🚧 חסומות": r[STATUS_BLOCKED],
-        "⏳ פתוחות": r[STATUS_PENDING] + r[STATUS_IN_PROGRESS],
+        "⏳ ממתינות": r[STATUS_WAITING],
+        "📋 פתוחות": r[STATUS_NOT_STARTED] + r[STATUS_IN_PROGRESS],
         "דיווח אחרון": ui.days_ago(r["last_report"]),
         "התקדמות": r["done_pct"],
-        "🔨 בתהליך": r[STATUS_IN_PROGRESS],
+        "🔨 בביצוע": r[STATUS_IN_PROGRESS],
         "✅ הושלמו": r[STATUS_DONE],
     } for r in rows]), hide_index=True, use_container_width=True, column_config={
         "התקדמות": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=100),
@@ -321,16 +345,20 @@ def render_project(project_id):
         return
 
     top_left, top_right = st.columns([5, 1], vertical_alignment="center")
-    top_left.title(f"🏢 {proj['name']}")
-    top_right.button("→ חזרה לרשימה", on_click=close_project, use_container_width=True)
-    st.caption(f"מזהה: {proj['id']} · שותפים: {', '.join(proj['members']) or 'אין'}")
+    top_left.title(f"🛣️ {proj['name']}")
+    top_right.button("→ כל האזורים", on_click=close_project, use_container_width=True)
+    stage = f"📍 {proj['current_stage']} · " if proj.get("current_stage") else ""
+    st.caption(f"{stage}שותפים: {', '.join(proj['members']) or 'אין'}")
 
-    risk = ui.project_risk(proj)
-    if risk:
-        st.warning(risk[1])
-    ui.budget_metrics(proj)
+    # תקציב ועלויות - רק למי שיש לו הרשאת עלויות (כך קבלן לא רואה כמה משלמים לאחרים)
+    show_costs = ui.can(PERM_MANAGE_COSTS)
+    if show_costs:
+        risk = ui.project_risk(proj)
+        if risk:
+            st.warning(risk[1])
+        ui.budget_metrics(proj)
 
-    sections = [SECTION_TASKS, SECTION_TEAM, SECTION_LOG, SECTION_BUDGET, SECTION_FILES]
+    sections = [SECTION_TASKS, SECTION_TEAM, SECTION_LOG, *([SECTION_BUDGET] if show_costs else []), SECTION_FILES]
     if ui.can(PERM_EDIT_PROJECT) or ui.can(PERM_DELETE_PROJECT):
         sections.append(SECTION_SETTINGS)
     # בקרה עם key שומרת את הבחירה בין רענונים ומרנדרת רק את האזור שנבחר
@@ -338,8 +366,8 @@ def render_project(project_id):
                                    label_visibility="collapsed")
     if section not in sections:
         section = SECTION_TASKS
-    progress = f" ({proj['done']}/{proj['tasks']} הושלמו)" if section == SECTION_TASKS and proj["tasks"] else ""
-    st.subheader(section + progress)
+    if section != SECTION_TASKS:  # בצ'קליסט ההתקדמות מוצגת בפס בראש האזור
+        st.subheader(section)
     {SECTION_TASKS: render_tasks, SECTION_TEAM: render_team, SECTION_LOG: render_log, SECTION_BUDGET: render_budget,
      SECTION_FILES: render_files, SECTION_SETTINGS: render_settings}[section](proj)
 

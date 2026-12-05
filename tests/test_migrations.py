@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-HEAD = "0003"  # הגרסה האחרונה בתיקייה migrations/versions
+HEAD = "0004"  # הגרסה האחרונה בתיקייה migrations/versions
 BLOB = b"%PDF-1.4 legacy file \x00\x01\x02"
 
 
@@ -66,7 +66,7 @@ def test_legacy_database_upgrade_preserves_data(tmp_path):
     assert size == len(BLOB) and content_type == "application/pdf"
     assert "data" not in [r[1] for r in c.execute("PRAGMA table_info(files)")]
     # שאר הנתונים לא נגעו
-    assert c.execute("SELECT title, status FROM tasks").fetchone() == ("יסודות", "ממתין")
+    assert c.execute("SELECT title, status FROM tasks").fetchone() == ("יסודות", "not_started")  # 0004: קודים
     assert c.execute("SELECT final_price FROM expenses").fetchone() == (350.0,)
     assert c.execute("SELECT title FROM personal_tasks").fetchone() == ("פגישה",)
     c.close()
@@ -120,7 +120,7 @@ def test_0003_downgrade_turns_blocked_into_in_progress(tmp_path):
     make_legacy_db(tmp_path / "legacy.db")
     run(UPGRADE, tmp_path)
     c = sqlite3.connect(tmp_path / "legacy.db")
-    c.execute("UPDATE tasks SET status='חסום', blocked_reason='אישור', blocked_since='2026-11-01'")
+    c.execute("UPDATE tasks SET status='waiting_external', status_note='אישור', status_since='2026-11-01'")
     c.commit()
     c.close()
     run("from alembic import command; from server.migrate import _alembic_config; "
@@ -132,3 +132,36 @@ def test_0003_downgrade_turns_blocked_into_in_progress(tmp_path):
     c.close()
     run(UPGRADE, tmp_path)  # וחזרה קדימה
     assert sqlite3.connect(tmp_path / "legacy.db").execute("SELECT version_num FROM alembic_version").fetchone() == (HEAD,)
+
+
+def test_0004_converts_statuses_and_blocked_reason(tmp_path):
+    """מסד בגרסה 0003 (סטטוסים בעברית, סיבת חסימה) -> 0004 (קודים, הערת סטטוס) -> וחזרה."""
+    make_legacy_db(tmp_path / "legacy.db")
+    run("from alembic import command; from server.migrate import upgrade_database, _alembic_config; "
+        "upgrade_database(); command.downgrade(_alembic_config(), '0003')", tmp_path)
+    c = sqlite3.connect(tmp_path / "legacy.db")
+    c.execute("UPDATE tasks SET status='חסום', blocked_reason='ממתינים למודד', blocked_since='2026-11-01'")
+    c.execute("UPDATE personal_tasks SET status='בוצע'")
+    c.commit()
+    c.close()
+    run(UPGRADE, tmp_path)
+    c = sqlite3.connect(tmp_path / "legacy.db")
+    row = c.execute("SELECT status, status_note, status_since, position, performer_type FROM tasks").fetchone()
+    assert row == ("waiting_external", "ממתינים למודד", "2026-11-01", 0, "internal")
+    assert c.execute("SELECT status FROM personal_tasks").fetchone() == ("done",)
+    cols = [r[1] for r in c.execute("PRAGMA table_info(tasks)")]
+    assert "blocked_reason" not in cols and "parent_id" in cols and "actual_cost" in cols
+    # תת-משימה ועלות - כדי לבדוק שהחזרה אחורה לא מאבדת משימות
+    c.execute("INSERT INTO tasks (id, project_id, parent_id, title, priority, status, position, performer_type) "
+              "VALUES ('child', 7, 't1', 'תת', 3, 'done', 0, 'internal')")
+    c.commit()
+    c.close()
+    run("from alembic import command; from server.migrate import _alembic_config; "
+        "command.downgrade(_alembic_config(), '0003')", tmp_path)
+    c = sqlite3.connect(tmp_path / "legacy.db")
+    rows = dict(c.execute("SELECT id, status FROM tasks").fetchall())
+    assert rows == {"t1": "חסום", "child": "בוצע"}               # תת-המשימה נשארת, כמשימה רגילה
+    assert c.execute("SELECT blocked_reason FROM tasks WHERE id='t1'").fetchone() == ("ממתינים למודד",)
+    assert "parent_id" not in [r[1] for r in c.execute("PRAGMA table_info(tasks)")]
+    assert c.execute("SELECT status FROM personal_tasks").fetchone() == ("בוצע",)
+    c.close()
