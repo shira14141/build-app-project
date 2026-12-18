@@ -7,3 +7,7 @@ __pycache__/
 .pytest_cache/
 # לוגים של השרת
 logs/
+
+# IDE ומסדי נתונים מקומיים
+.idea/
+*.db
