@@ -78,8 +78,8 @@ def test_task_status_own_vs_others(client, auth):
     other = client.post(f"/projects/{pid}/tasks/", headers=auth(ADMIN),
                         json={"title": "של אחר", "assigned_to": CONTRACTOR2, "priority": 3}).json()["id"]
     h = auth(CONTRACTOR)
-    assert client.patch(f"/projects/{pid}/tasks/{mine}", headers=h, json={"status": "בוצע"}).status_code == 200
-    assert client.patch(f"/projects/{pid}/tasks/{other}", headers=h, json={"status": "בוצע"}).status_code == 403
+    assert client.patch(f"/projects/{pid}/tasks/{mine}", headers=h, json={"status": "done"}).status_code == 200
+    assert client.patch(f"/projects/{pid}/tasks/{other}", headers=h, json={"status": "done"}).status_code == 403
     assert client.patch(f"/projects/{pid}/tasks/{mine}", headers=h, json={"status": "לא קיים"}).status_code == 422
 
 
@@ -182,9 +182,9 @@ def test_personal_tasks_are_private(client, auth):
                       json={"title": "פגישה", "priority": 3, "date": "2026-12-01"}).json()["id"]
     assert tid in [t["id"] for t in client.get("/personal_tasks/", headers=auth(CONTRACTOR)).json()]
     assert tid not in [t["id"] for t in client.get("/personal_tasks/", headers=auth(CONTRACTOR2)).json()]
-    assert client.patch(f"/personal_tasks/{tid}", headers=auth(CONTRACTOR2), json={"status": "בוצע"}).status_code == 404
+    assert client.patch(f"/personal_tasks/{tid}", headers=auth(CONTRACTOR2), json={"status": "done"}).status_code == 404
     assert client.delete(f"/personal_tasks/{tid}", headers=auth(CONTRACTOR2)).status_code == 404
-    assert client.patch(f"/personal_tasks/{tid}", headers=auth(CONTRACTOR), json={"status": "בוצע"}).status_code == 200
+    assert client.patch(f"/personal_tasks/{tid}", headers=auth(CONTRACTOR), json={"status": "done"}).status_code == 200
     assert client.delete(f"/personal_tasks/{tid}", headers=auth(CONTRACTOR)).status_code == 204
 
 
@@ -196,7 +196,7 @@ def test_dashboard_only_visible_projects(client, auth):
     assert "סודי" not in names
     admin_view = client.get("/dashboard/summary", headers=auth(ADMIN)).json()
     assert "סודי" in [p["name"] for p in admin_view["projects"]]
-    assert set(admin_view["status_counts"]) == {"ממתין", "בתהליך", "חסום", "בוצע"}
+    assert set(admin_view["status_counts"]) == {"not_started", "in_progress", "waiting_external", "done"}
 
 
 # ---------------- ניהול משתמשים ----------------
@@ -235,7 +235,7 @@ def test_open_tasks_only_visible_and_not_done(client, auth):
                           json={"title": "פתוחה", "assigned_to": CONTRACTOR, "priority": 5}).json()["id"]
     done_id = client.post(f"/projects/{pid}/tasks/", headers=h,
                           json={"title": "גמורה", "assigned_to": CONTRACTOR, "priority": 1}).json()["id"]
-    client.patch(f"/projects/{pid}/tasks/{done_id}", headers=h, json={"status": "בוצע"})
+    client.patch(f"/projects/{pid}/tasks/{done_id}", headers=h, json={"status": "done"})
 
     mine = {t["id"]: t for t in client.get("/tasks/open", headers=auth(CONTRACTOR)).json()}
     assert open_id in mine and done_id not in mine

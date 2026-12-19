@@ -28,7 +28,7 @@ from server.config import SLOW_REQUEST_MS
 from server.db import engine
 from server.logging_setup import setup_logging
 from server.migrate import upgrade_database
-from server.routers import auth_users, dashboard, files, personal, projects, work_logs
+from server.routers import auth_users, contractors, dashboard, files, personal, projects, tasks, work_logs
 
 setup_logging()
 log = logging.getLogger("buildapp")
@@ -43,7 +43,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Construction Manager Pro", lifespan=lifespan)
-for module in (auth_users, projects, files, personal, dashboard, work_logs):
+for module in (auth_users, projects, tasks, contractors, files, personal, dashboard, work_logs):
     app.include_router(module.router)
 
 

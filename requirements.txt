@@ -14,3 +14,4 @@ psycopg[binary]>=3.2.10
 
 # לבדיקות בלבד
 pytest==9.0.3
+httpx==0.28.1   # נדרש ל-TestClient של FastAPI

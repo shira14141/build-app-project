@@ -1,8 +1,8 @@
 """מודלים של מסד הנתונים. שינוי במבנה = מיגרציה חדשה בתיקייה migrations/versions."""
-from sqlalchemy import JSON, Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, String, Text
-from sqlalchemy.orm import relationship
+from sqlalchemy import JSON, Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy.orm import backref, relationship
 
-from constants import STATUS_PENDING
+from constants import PERFORMER_INTERNAL, STATUS_NOT_STARTED
 from server.db import Base
 
 
@@ -38,17 +38,60 @@ class Project(Base):
         return [m.username for m in self.members]
 
 
+class Contractor(Base):
+    """ספר הגורמים החיצוניים (קבלן תאורה, מודד...) - משותף לכל אזורי העבודה."""
+    __tablename__ = "contractors"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String, nullable=False, unique=True)
+    trade = Column(String)      # תחום: תאורה, מדידות, חשמל...
+    phone = Column(String)
+    notes = Column(Text)
+    is_active = Column(Boolean, nullable=False, default=True)
+
+
 class Task(Base):
+    """משימה בצ'קליסט. parent_id ריק = שלב ראשי; עד MAX_TASK_DEPTH רמות.
+    לסטטוס של משימה עם תתי-משימות אין משמעות - הוא מחושב מתתי-המשימות (server/checklist.py)."""
     __tablename__ = "tasks"
     id = Column(String, primary_key=True)
     project_id = Column(Integer, ForeignKey("projects.id"), index=True)
+    parent_id = Column(String, ForeignKey("tasks.id", ondelete="CASCADE"), index=True)
+    position = Column(Integer, nullable=False, default=0)   # הסדר בין משימות אחיות
     title = Column(String)
-    assigned_to = Column(String)
+    assigned_to = Column(String)        # אחראי פנימי (משתמש) - אופציונלי
+    performer_type = Column(String, nullable=False, default=PERFORMER_INTERNAL)
+    contractor_id = Column(Integer, ForeignKey("contractors.id", ondelete="SET NULL"), index=True)
     priority = Column(Integer)
-    status = Column(String, default=STATUS_PENDING)
-    blocked_reason = Column(String)   # מה חוסם - חובה כשהסטטוס "חסום", מתאפס כשהחסימה נפתרת
-    blocked_since = Column(Date)
+    status = Column(String, default=STATUS_NOT_STARTED)
+    status_note = Column(Text)          # הערת הסטטוס העדכנית מול הגורם האחראי
+    status_since = Column(Date)         # מתי הסטטוס הנוכחי התחיל
+    actual_cost = Column(Numeric(12, 2))
     project = relationship("Project", back_populates="tasks")
+    contractor = relationship("Contractor")
+    # ה-ORM מוחק תתי-משימות לפני משימת האב (חשוב למחיקת פרויקט ולמחיקת שלב)
+    children = relationship("Task", cascade="all, delete-orphan", order_by="Task.position",
+                            backref=backref("parent", remote_side=[id]))
+
+
+class TaskDependency(Base):
+    """task_id יכולה להתחיל רק אחרי ש-depends_on_id הושלמה."""
+    __tablename__ = "task_dependencies"
+    task_id = Column(String, ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
+    depends_on_id = Column(String, ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
+
+
+class TaskUpdate(Base):
+    """היסטוריית עדכונים של משימה: סטטוס, הערה, עלות, ועקיפת תלות."""
+    __tablename__ = "task_updates"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    task_id = Column(String, ForeignKey("tasks.id", ondelete="CASCADE"), index=True, nullable=False)
+    at = Column(DateTime, nullable=False)
+    by = Column(String, nullable=False)
+    old_status = Column(String)
+    new_status = Column(String)
+    note = Column(Text)
+    cost = Column(Numeric(12, 2))       # העלות אחרי העדכון, אם השתנתה
+    override_reason = Column(Text)      # אם התחילו לפני שהתלויות הושלמו
 
 
 class Expense(Base):
@@ -97,5 +140,5 @@ class PersonalTask(Base):
     title = Column(String)
     assigned_to = Column(String, index=True)
     priority = Column(Integer)
-    status = Column(String, default=STATUS_PENDING)
+    status = Column(String, default=STATUS_NOT_STARTED)
     date = Column(String, default="")

@@ -49,6 +49,18 @@ DETAIL_MESSAGES = {
     "Only the uploader or a manager can delete this file": "רק מי שהעלה את הקובץ או מנהל יכולים למחוק אותו.",
     "Password change required": "יש להחליף סיסמה לפני שממשיכים.",
     "Task not found": "אחת המשימות לא נמצאה - ייתכן שנמחקה בינתיים. רענן את הדף.",
+    "Status of a task with subtasks is computed from its subtasks":
+        "הסטטוס של משימה עם תתי-משימות מחושב אוטומטית מתתי-המשימות שלה.",
+    "External performer requires a contractor": "למבצע חיצוני צריך לבחור גורם מהרשימה.",
+    "Unknown or inactive contractor": "הגורם החיצוני לא קיים או הושבת.",
+    "This dependency would create a cycle": "התלות הזו יוצרת מעגל - משימות שמחכות זו לזו.",
+    "Contractor name already exists": "כבר קיים גורם חיצוני בשם הזה.",
+    "A task cannot depend on itself": "משימה לא יכולה להיות תלויה בעצמה.",
+    "A task cannot depend on its own parent or subtask": "משימה לא יכולה להיות תלויה במשימת האב או בתת-משימה שלה.",
+    "Dependency already exists": "התלות הזו כבר קיימת.",
+    "A task cannot be moved under itself": "אי אפשר להעביר משימה אל תוך עצמה.",
+    "Move would make a task depend on its own parent": "ההעברה יוצרת תלות של משימה במשימת האב שלה.",
+    "Unknown checklist template": "תבנית לא מוכרת.",
     "Work log not found": "הדיווח לא נמצא - ייתכן שנמחק.",
     "Only the author or a manager can delete this work log": "רק מי שכתב את הדיווח או מנהל יכולים למחוק אותו.",
     "Only the author can attach photos to a work log": "רק מי שכתב את הדיווח יכול לצרף אליו תמונות.",
@@ -79,8 +91,10 @@ def _message(res):
     if isinstance(detail, str):
         if detail in DETAIL_MESSAGES:
             return DETAIL_MESSAGES[detail], detail
-        if detail.startswith("Blocked reason is required:"):
-            return "חסרה סיבת חסימה למשימה:" + detail.split(":", 1)[1], detail
+        if detail.startswith("Task is locked until prerequisites are done:"):
+            return "🔒 המשימה נעולה עד שיושלמו:" + detail.split(":", 1)[1], detail
+        if detail.startswith("Checklist depth is limited to"):
+            return "אפשר עד שלוש רמות: שלב ← משימה ← תת-משימה.", detail
         if detail.startswith("Unknown or inactive users:"):
             return "משתמשים לא מוכרים או מושבתים:" + detail.split(":", 1)[1], detail
         if res.status_code == 413:
@@ -110,6 +124,7 @@ def _request(method, path, token=None, **kwargs):
 PROJECT_LISTS = "projects"   # רשימת הפרויקטים, לוח הבקרה והמשימות הפתוחות (סכומים מכל הפרויקטים)
 PERSONAL = "personal"
 USERS = "users"
+CONTRACTORS = "contractors"
 PROJECT_LIST_PATHS = ("/projects/", "/dashboard/summary", "/tasks/open")
 
 
@@ -127,6 +142,8 @@ def family_of(path):
         return PERSONAL
     if path.startswith("/users"):
         return USERS
+    if path.startswith("/contractors"):
+        return CONTRACTORS
     return "other"
 
 
@@ -201,6 +218,18 @@ def get_users():
     return _get_slow_changing("/users/", _token(), _version(USERS))
 
 
+def get_checklist(project_id):
+    return _cached(f"/projects/{project_id}/checklist")
+
+
+def get_task_history(project_id, task_id):
+    return _cached(f"/projects/{project_id}/tasks/{task_id}/history")
+
+
+def get_contractors():
+    return _get_slow_changing("/contractors/", _token(), _version(CONTRACTORS))
+
+
 # ---------------- התחברות ומשתמשים ----------------
 
 def login(username, password):
@@ -223,9 +252,10 @@ def update_user(username, **fields):
 
 # ---------------- פרויקטים ----------------
 
-def create_project(name, budget, members):
+def create_project(name, budget=0, members=(), template=None):
     return _mutate("POST", "/projects/", invalidates=(PROJECT_LISTS,),
-                   json={"name": name, "initial_budget": budget, "members": members}).json()
+                   json={"name": name, "initial_budget": budget, "members": list(members),
+                         "template": template}).json()
 
 
 def update_project(project_id, **fields):
@@ -236,18 +266,47 @@ def delete_project(project_id):
     _mutate("DELETE", f"/projects/{project_id}", invalidates=_project_change(project_id))
 
 
-def add_task(project_id, title, assigned_to, priority):
-    _mutate("POST", f"/projects/{project_id}/tasks/", invalidates=_project_change(project_id),
-            json={"title": title, "assigned_to": assigned_to, "priority": priority})
+def add_task(project_id, title, parent_id=None, assigned_to=None, priority=3, performer_type="internal",
+             contractor_id=None, depends_on=()):
+    return _mutate("POST", f"/projects/{project_id}/tasks/", invalidates=_project_change(project_id),
+                   json={"title": title, "parent_id": parent_id, "assigned_to": assigned_to, "priority": priority,
+                         "performer_type": performer_type, "contractor_id": contractor_id,
+                         "depends_on": list(depends_on)}).json()["id"]
+
+
+def update_task(project_id, task_id, **fields):
+    """עדכון משימה - נשלחים רק השדות שהועברו (None מאפס שדה, למשל אחראי או עלות)."""
+    _mutate("PATCH", f"/projects/{project_id}/tasks/{task_id}", invalidates=_project_change(project_id),
+            json=fields)
+
+
+def move_task(project_id, task_id, parent_id, position):
+    _mutate("POST", f"/projects/{project_id}/tasks/{task_id}/move", invalidates=_project_change(project_id),
+            json={"parent_id": parent_id, "position": position})
+
+
+def add_dependency(project_id, task_id, depends_on_id):
+    _mutate("POST", f"/projects/{project_id}/tasks/{task_id}/dependencies",
+            invalidates=_project_change(project_id), json={"depends_on_id": depends_on_id})
+
+
+def remove_dependency(project_id, task_id, depends_on_id):
+    _mutate("DELETE", f"/projects/{project_id}/tasks/{task_id}/dependencies/{depends_on_id}",
+            invalidates=_project_change(project_id))
+
+
+def apply_template(project_id, template):
+    _mutate("POST", f"/projects/{project_id}/checklist/template", invalidates=_project_change(project_id),
+            json={"template": template})
 
 
 def delete_task(project_id, task_id):
     _mutate("DELETE", f"/projects/{project_id}/tasks/{task_id}", invalidates=_project_change(project_id))
 
 
-def set_task_status(project_id, task_id, status, blocked_reason=None):
+def set_task_status(project_id, task_id, status, status_note=None):
     _mutate("PATCH", f"/projects/{project_id}/tasks/{task_id}", invalidates=_project_change(project_id),
-            json={"status": status, "blocked_reason": blocked_reason})
+            json={"status": status, "status_note": status_note})
 
 
 def bulk_update_tasks(project_id, updates):
@@ -263,6 +322,17 @@ def add_expense(project_id, catalog_id, custom_price):
 
 def delete_expense(project_id, expense_id):
     _mutate("DELETE", f"/projects/{project_id}/expenses/{expense_id}", invalidates=_project_change(project_id))
+
+
+# ---------------- גורמים חיצוניים ----------------
+
+def create_contractor(name, trade=None, phone=None, notes=None):
+    return _mutate("POST", "/contractors/", invalidates=(CONTRACTORS,),
+                   json={"name": name, "trade": trade, "phone": phone, "notes": notes}).json()
+
+
+def update_contractor(contractor_id, **fields):
+    _mutate("PATCH", f"/contractors/{contractor_id}", invalidates=(CONTRACTORS, PROJECT_LISTS), json=fields)
 
 
 # ---------------- קבצים ----------------

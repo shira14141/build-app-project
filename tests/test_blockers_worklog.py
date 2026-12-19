@@ -18,53 +18,54 @@ def get_task(client, auth, pid, tid):
 
 
 # =========================================================
-# סטטוס "חסום"
+# סטטוס "waiting_external"
 # =========================================================
-def test_blocking_requires_reason_and_records_date(client, auth):
+def test_waiting_external_with_optional_note_records_date(client, auth):
     pid = make_project(client, auth, members=[CONTRACTOR])
     tid = add_task(client, auth, pid)
-    h = auth(CONTRACTOR)  # קבלן יכול לחסום משימה שלו
-    assert client.patch(f"/projects/{pid}/tasks/{tid}", headers=h, json={"status": "חסום"}).status_code == 422
-    assert client.patch(f"/projects/{pid}/tasks/{tid}", headers=h,
-                        json={"status": "חסום", "blocked_reason": "   "}).status_code == 422
+    h = auth(CONTRACTOR)  # קבלן יכול לעדכן משימה שלו
+    # הערה לא חובה
+    assert client.patch(f"/projects/{pid}/tasks/{tid}", headers=h, json={"status": "waiting_external"}).status_code == 200
+    assert get_task(client, auth, pid, tid)["status_note"] is None
     res = client.patch(f"/projects/{pid}/tasks/{tid}", headers=h,
-                       json={"status": "חסום", "blocked_reason": " ממתינים לאישור חשמל "})
+                       json={"status": "waiting_external", "status_note": " ממתינים לאישור חשמל "})
     assert res.status_code == 200
     task = get_task(client, auth, pid, tid)
-    assert task["status"] == "חסום" and task["blocked_reason"] == "ממתינים לאישור חשמל"
-    assert task["blocked_since"] == TODAY
+    assert task["status"] == "waiting_external" and task["status_note"] == "ממתינים לאישור חשמל"
+    assert task["status_since"] == TODAY
 
     summary = next(p for p in client.get("/projects/", headers=auth(ADMIN)).json() if p["id"] == pid)
-    assert summary["blocked"] == 1
+    assert summary["waiting"] == 1
     open_task = next(t for t in client.get("/tasks/open", headers=h).json() if t["id"] == tid)
-    assert open_task["blocked_reason"] == "ממתינים לאישור חשמל"
+    assert open_task["status_note"] == "ממתינים לאישור חשמל"
 
 
 def test_updating_reason_keeps_date_and_unblocking_clears(client, auth, monkeypatch):
     pid = make_project(client, auth, members=[CONTRACTOR])
     tid = add_task(client, auth, pid)
     h = auth(ADMIN)
-    client.patch(f"/projects/{pid}/tasks/{tid}", headers=h, json={"status": "חסום", "blocked_reason": "א"})
+    client.patch(f"/projects/{pid}/tasks/{tid}", headers=h, json={"status": "waiting_external", "status_note": "א"})
     # מזייפים שהחסימה התחילה לפני 5 ימים - עדכון הסיבה לא אמור לאפס את התאריך
     from server.db import SessionLocal
     from server.models import Task
     with SessionLocal() as db:
-        db.get(Task, tid).blocked_since = dt.date.today() - dt.timedelta(days=5)
+        db.get(Task, tid).status_since = dt.date.today() - dt.timedelta(days=5)
         db.commit()
-    client.patch(f"/projects/{pid}/tasks/{tid}", headers=h, json={"status": "חסום", "blocked_reason": "ב"})
+    client.patch(f"/projects/{pid}/tasks/{tid}", headers=h, json={"status": "waiting_external", "status_note": "ב"})
     task = get_task(client, auth, pid, tid)
-    assert task["blocked_reason"] == "ב" and task["blocked_since"] == (dt.date.today() - dt.timedelta(days=5)).isoformat()
+    assert task["status_note"] == "ב" and task["status_since"] == (dt.date.today() - dt.timedelta(days=5)).isoformat()
 
-    client.patch(f"/projects/{pid}/tasks/{tid}", headers=h, json={"status": "בתהליך"})
+    # שינוי סטטוס: ההערה הישנה מתאפסת והתאריך הוא תחילת הסטטוס החדש
+    client.patch(f"/projects/{pid}/tasks/{tid}", headers=h, json={"status": "in_progress"})
     task = get_task(client, auth, pid, tid)
-    assert task["status"] == "בתהליך" and task["blocked_reason"] is None and task["blocked_since"] is None
+    assert task["status"] == "in_progress" and task["status_note"] is None and task["status_since"] == TODAY
 
 
 def test_contractor_cannot_block_others_task(client, auth):
     pid = make_project(client, auth, members=[CONTRACTOR, CONTRACTOR2])
     tid = add_task(client, auth, pid, assignee=CONTRACTOR2)
     res = client.patch(f"/projects/{pid}/tasks/{tid}", headers=auth(CONTRACTOR),
-                       json={"status": "חסום", "blocked_reason": "x"})
+                       json={"status": "waiting_external", "status_note": "x"})
     assert res.status_code == 403
 
 
@@ -72,7 +73,7 @@ def test_personal_tasks_have_no_blocked_status(client, auth):
     tid = client.post("/personal_tasks/", headers=auth(CONTRACTOR),
                       json={"title": "פגישה", "priority": 3, "date": TODAY}).json()["id"]
     assert client.patch(f"/personal_tasks/{tid}", headers=auth(CONTRACTOR),
-                        json={"status": "חסום"}).status_code == 422
+                        json={"status": "waiting_external"}).status_code == 422
 
 
 # =========================================================
@@ -182,12 +183,12 @@ def test_validate_work_log_helper():
 def test_blocked_text_helper():
     import ui
     today = dt.date.today()
-    assert ui.blocked_days({"blocked_since": None}) == 0
-    assert "מהיום" in ui.blocked_text({"blocked_since": today.isoformat(), "blocked_reason": "x"})
-    assert "מאתמול" in ui.blocked_text({"blocked_since": (today - dt.timedelta(days=1)).isoformat(),
-                                        "blocked_reason": "x"})
-    assert "4 ימים" in ui.blocked_text({"blocked_since": (today - dt.timedelta(days=4)).isoformat(),
-                                        "blocked_reason": "x"})
+    assert ui.blocked_days({"status_since": None}) == 0
+    assert "מהיום" in ui.blocked_text({"status_since": today.isoformat(), "status_note": "x"})
+    assert "מאתמול" in ui.blocked_text({"status_since": (today - dt.timedelta(days=1)).isoformat(),
+                                        "status_note": "x"})
+    assert "4 ימים" in ui.blocked_text({"status_since": (today - dt.timedelta(days=4)).isoformat(),
+                                        "status_note": "x"})
 
 
 
@@ -204,12 +205,12 @@ def test_bulk_update_by_manager(client, auth):
     t2 = add_task(client, auth, pid, title="ב")
     res = bulk(client, auth, MANAGER, pid, [
         {"id": t1, "title": " שם חדש ", "priority": 5, "assigned_to": CONTRACTOR2},
-        {"id": t2, "status": "חסום", "blocked_reason": "אין חומר"},
+        {"id": t2, "status": "waiting_external", "status_note": "אין חומר"},
     ])
     assert res.status_code == 200 and res.json() == {"updated": 2}
     a, b = get_task(client, auth, pid, t1), get_task(client, auth, pid, t2)
     assert (a["title"], a["priority"], a["assigned_to"]) == ("שם חדש", 5, CONTRACTOR2)
-    assert b["status"] == "חסום" and b["blocked_reason"] == "אין חומר" and b["blocked_since"] == TODAY
+    assert b["status"] == "waiting_external" and b["status_note"] == "אין חומר" and b["status_since"] == TODAY
     # שליחה חוזרת של אותם ערכים - שום דבר לא משתנה
     assert bulk(client, auth, MANAGER, pid, [{"id": t1, "title": "שם חדש", "priority": 5}]).json() == {"updated": 0}
 
@@ -219,7 +220,7 @@ def test_bulk_update_is_all_or_nothing(client, auth):
     t1 = add_task(client, auth, pid, title="א")
     t2 = add_task(client, auth, pid, title="ב")
     res = bulk(client, auth, ADMIN, pid, [{"id": t1, "priority": 1},
-                                          {"id": t2, "status": "חסום"}])          # חסום בלי סיבה
+                                          {"id": t2, "assigned_to": MANAGER2}])   # אחראי שאינו שותף
     assert res.status_code == 422
     assert get_task(client, auth, pid, t1)["priority"] == 3                       # גם השינוי התקין לא נשמר
     assert bulk(client, auth, ADMIN, pid, [{"id": t1, "assigned_to": MANAGER2}]).status_code == 422  # לא שותף
@@ -232,17 +233,17 @@ def test_bulk_update_permissions(client, auth):
     mine = add_task(client, auth, pid, assignee=CONTRACTOR)
     other = add_task(client, auth, pid, assignee=CONTRACTOR2)
     # קבלן: סטטוס של משימה שלו - כן; כותרת/דחיפות או משימה של אחר - לא
-    assert bulk(client, auth, CONTRACTOR, pid, [{"id": mine, "status": "בתהליך"}]).status_code == 200
+    assert bulk(client, auth, CONTRACTOR, pid, [{"id": mine, "status": "in_progress"}]).status_code == 200
     assert bulk(client, auth, CONTRACTOR, pid, [{"id": mine, "priority": 5}]).status_code == 403
-    assert bulk(client, auth, CONTRACTOR, pid, [{"id": other, "status": "בוצע"}]).status_code == 403
+    assert bulk(client, auth, CONTRACTOR, pid, [{"id": other, "status": "done"}]).status_code == 403
     # מי שלא שותף בפרויקט לא רואה אותו בכלל
-    assert bulk(client, auth, MANAGER2, pid, [{"id": mine, "status": "בוצע"}]).status_code == 404
+    assert bulk(client, auth, MANAGER2, pid, [{"id": mine, "status": "done"}]).status_code == 404
 
 
 def test_bulk_update_reason_only_keeps_blocked_date(client, auth):
     pid = make_project(client, auth, members=[CONTRACTOR])
     tid = add_task(client, auth, pid)
-    bulk(client, auth, ADMIN, pid, [{"id": tid, "status": "חסום", "blocked_reason": "א"}])
-    assert bulk(client, auth, ADMIN, pid, [{"id": tid, "blocked_reason": "ב"}]).json() == {"updated": 1}
+    bulk(client, auth, ADMIN, pid, [{"id": tid, "status": "waiting_external", "status_note": "א"}])
+    assert bulk(client, auth, ADMIN, pid, [{"id": tid, "status_note": "ב"}]).json() == {"updated": 1}
     task = get_task(client, auth, pid, tid)
-    assert task["blocked_reason"] == "ב" and task["status"] == "חסום"
+    assert task["status_note"] == "ב" and task["status"] == "waiting_external"

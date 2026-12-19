@@ -5,8 +5,8 @@ import streamlit as st
 
 import api
 import ui
-from constants import (BLOCKED_ALERT_DAYS, PERM_VIEW_DASHBOARD, STATUS_BLOCKED, STATUS_IN_PROGRESS,
-                       STATUS_PENDING)
+from constants import (WAITING_ALERT_DAYS, PERM_VIEW_DASHBOARD, STATUS_WAITING, STATUS_IN_PROGRESS,
+                       STATUS_NOT_STARTED)
 
 if not ui.can(PERM_VIEW_DASHBOARD):
     st.error("הדף הזה זמין למנהלים בלבד.")
@@ -43,14 +43,14 @@ else:
     st.success("✅ ניתוח נתונים: כל הפרויקטים מאוזנים ואין חריגות תקציב.")
 open_tasks_list, _ = ui.load(api.get_open_tasks)
 stuck = sorted((t for t in open_tasks_list or []
-                if t["status"] == STATUS_BLOCKED and ui.blocked_days(t) > BLOCKED_ALERT_DAYS),
+                if t["status"] == STATUS_WAITING and ui.blocked_days(t) > WAITING_ALERT_DAYS),
                key=ui.blocked_days, reverse=True)
 if stuck:
     with st.container(border=True):
-        st.markdown(f"**🚧 חסימות שפתוחות יותר מ-{BLOCKED_ALERT_DAYS} ימים ({len(stuck)})**")
+        st.markdown(f"**🚧 חסימות שפתוחות יותר מ-{WAITING_ALERT_DAYS} ימים ({len(stuck)})**")
         for t in stuck:
-            st.markdown(f"- **{t['title']}** ({t['project_name']} · {t['assigned_to']}) – "
-                        f"{ui.blocked_days(t)} ימים: {t['blocked_reason']}")
+            st.markdown(f"- **{t['title']}** ({t['project_name']} · {ui.performer_text(t)}) – "
+                        f"{ui.blocked_days(t)} ימים: {t['status_note'] or 'ללא הערה'}")
 load = data["open_by_assignee"]
 if load:
     busiest = max(load, key=load.get)
@@ -61,10 +61,10 @@ if team:
     st.subheader("👷 סטטוס קבלנים")
     st.dataframe(pd.DataFrame([{
         "שם": r["name"],
-        "🚧 חסומות": r[STATUS_BLOCKED],
-        "⏳ ממתינות": r[STATUS_PENDING],
-        "🔨 בתהליך": r[STATUS_IN_PROGRESS],
-        "חסימה ארוכה (ימים)": r["max_blocked_days"] if r[STATUS_BLOCKED] else None,
+        "⏳ ממתינות לחיצוני": r[STATUS_WAITING],
+        "📋 טרם התחילו": r[STATUS_NOT_STARTED],
+        "🔨 בביצוע": r[STATUS_IN_PROGRESS],
+        "המתנה ארוכה (ימים)": r["max_blocked_days"] if r[STATUS_WAITING] else None,
         "פרויקטים": ", ".join(sorted(r["projects"])),
     } for r in team]), hide_index=True, use_container_width=True)
 
@@ -72,7 +72,7 @@ with st.expander("📈 גרפים", expanded=True):
     g_col1, g_col2 = st.columns(2)
     with g_col1:
         st.markdown("**התפלגות סטטוס משימות**")
-        st.bar_chart(data["status_counts"], color="#FF4B4B")
+        st.bar_chart({ui.status_label(k): v for k, v in data["status_counts"].items()}, color="#FF4B4B")
     with g_col2:
         st.markdown("**תקציב מול הוצאות לפי פרויקט**")
         st.bar_chart({p["name"]: {"תקציב": p["initial_budget"], "הוצאות": p["spent"]} for p in projects})
